@@ -1,0 +1,326 @@
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+from collections.abc import Mapping
+from typing import Any
+from uuid import uuid4
+
+from agent_framework import (
+    Agent,
+    AgentResponse,
+    AgentRunInputs,
+    AgentSession,
+    BaseAgent,
+    Message,
+    ResponseStream,
+    normalize_messages,
+)
+from agent_framework.foundry import FoundryAgent, FoundryChatClient
+from azure.core.credentials import TokenCredential
+from azure.identity import DefaultAzureCredential
+
+from .context import (
+    build_decision_state,
+    build_handoff_envelope,
+    handoff_message,
+)
+from .decision import DecisionRouter, RoutingPolicy
+from .models import ParticipantName, RoutingDecision
+
+logger = logging.getLogger(__name__)
+
+
+ORCHESTRATOR_INSTRUCTIONS = """
+Role
+- You are the Specialist Mesh fallback responder.
+- Answer greetings, capability questions, ambiguous requests, and policy messages that do not
+  require a specialist tool.
+
+Available services
+- Billing: invoices, balances, payments, statements, and history.
+- IAM: users, roles, permissions, account state, and password workflows.
+- Tickets: GitHub issue creation and management.
+- Knowledge: product documentation and procedures grounded in Azure AI Search.
+
+Rules
+- Respond in the user's language.
+- Follow policy messages supplied by the orchestrator exactly.
+- If routing is uncertain, ask one concise question that identifies the required domain or
+  identifier.
+- If a mutating operation is blocked, state clearly that no change was performed.
+- Never invent account, invoice, issue, or knowledge-base data.
+- Do not attempt to select or call a specialist; routing is handled outside this agent.
+"""
+
+
+class SpecialistMeshAgent(BaseAgent):
+    def __init__(
+        self,
+        *,
+        router: DecisionRouter,
+        policy: RoutingPolicy,
+        orchestrator: Agent,
+        specialists: Mapping[ParticipantName, Any],
+        credential: TokenCredential | None = None,
+        max_context_messages: int = 6,
+    ) -> None:
+        super().__init__(
+            id="specialist-mesh",
+            name="specialist-mesh",
+            description=(
+                "Routes requests with Microsoft-Decision-1.1 and delegates to Foundry "
+                "specialist agents."
+            ),
+        )
+        self._router = router
+        self._policy = policy
+        self._orchestrator = orchestrator
+        self._specialists = dict(specialists)
+        self._credential = credential
+        self._max_context_messages = max_context_messages
+        self._opened = False
+
+    async def open(self) -> SpecialistMeshAgent:
+        if self._opened:
+            return self
+        await self._orchestrator.open()
+        for specialist in self._specialists.values():
+            open_method = getattr(specialist, "open", None)
+            if open_method is not None:
+                await open_method()
+        self._opened = True
+        return self
+
+    async def close(self) -> None:
+        if not self._opened:
+            return
+        for specialist in reversed(tuple(self._specialists.values())):
+            close_method = getattr(specialist, "close", None)
+            if close_method is not None:
+                await close_method()
+        await self._orchestrator.close()
+        await self._router.close()
+        if self._credential is not None:
+            close_credential = getattr(self._credential, "close", None)
+            if close_credential is not None:
+                await asyncio.to_thread(close_credential)
+        self._opened = False
+
+    def run(
+        self,
+        messages: AgentRunInputs | None = None,
+        *,
+        stream: bool = False,
+        session: AgentSession | None = None,
+        function_invocation_kwargs: Mapping[str, Any] | None = None,
+        client_kwargs: Mapping[str, Any] | None = None,
+    ) -> Any:
+        normalized = normalize_messages(messages)
+        if not normalized:
+            raise ValueError("The mesh requires a message to route.")
+
+        if not stream:
+            return self._run_non_streaming(
+                normalized,
+                session=session,
+                function_invocation_kwargs=function_invocation_kwargs,
+                client_kwargs=client_kwargs,
+            )
+
+        async def get_stream() -> ResponseStream:
+            target, target_messages, target_session = await self._prepare_target(
+                normalized,
+                session=session,
+            )
+            return target.run(
+                messages=target_messages,
+                stream=True,
+                session=target_session,
+                function_invocation_kwargs=function_invocation_kwargs,
+                client_kwargs=client_kwargs,
+            )
+
+        return ResponseStream.from_awaitable(get_stream())
+
+    async def _run_non_streaming(
+        self,
+        messages: list[Message],
+        *,
+        session: AgentSession | None,
+        function_invocation_kwargs: Mapping[str, Any] | None,
+        client_kwargs: Mapping[str, Any] | None,
+    ) -> AgentResponse:
+        target, target_messages, target_session = await self._prepare_target(
+            messages,
+            session=session,
+        )
+        return await target.run(
+            messages=target_messages,
+            session=target_session,
+            function_invocation_kwargs=function_invocation_kwargs,
+            client_kwargs=client_kwargs,
+        )
+
+    async def _prepare_target(
+        self,
+        messages: list[Message],
+        *,
+        session: AgentSession | None,
+    ) -> tuple[Any, list[Message], AgentSession | None]:
+        await self.open()
+        decision = self._policy.apply(
+            await self._router.decide(
+                build_decision_state(
+                    messages,
+                    max_messages=self._max_context_messages,
+                )
+            )
+        )
+
+        logger.info(
+            "Mesh route selected participant=%s requested=%s confidence=%.3f margin=%.3f "
+            "clarification=%.3f mutation=%.3f fallback=%s",
+            decision.participant,
+            decision.requested_participant,
+            decision.confidence,
+            decision.margin,
+            decision.needs_clarification,
+            decision.changes_external_state,
+            decision.fallback_reason,
+        )
+
+        if decision.participant == "orchestrator":
+            control_message = _orchestrator_control_message(decision)
+            target_messages = [
+                *messages[-self._max_context_messages :],
+                control_message,
+            ]
+            return self._orchestrator, target_messages, session
+
+        specialist = self._specialists[decision.participant]
+        envelope = build_handoff_envelope(
+            messages,
+            decision,
+            correlation_id=uuid4().hex,
+            max_context_messages=min(self._max_context_messages, 3),
+        )
+        return specialist, [handoff_message(envelope)], None
+
+
+def _orchestrator_control_message(decision: RoutingDecision) -> Message:
+    details = {
+        "requested_participant": decision.requested_participant,
+        "fallback_reason": decision.fallback_reason,
+        "confidence": decision.confidence,
+        "needs_clarification": decision.needs_clarification,
+        "changes_external_state": decision.changes_external_state,
+    }
+    if (
+        decision.participant == "orchestrator"
+        and decision.fallback_reason is None
+        and decision.requested_participant == "orchestrator"
+    ):
+        instruction = (
+            "Answer the general or capability request directly. Do not route it to a specialist."
+        )
+    elif decision.fallback_reason == "mutating_operation_blocked":
+        instruction = (
+            "The requested operation is mutating and is blocked by deployment policy. "
+            "State that no external change was performed."
+        )
+    elif decision.fallback_reason == "required_information_missing":
+        instruction = "Ask one concise question for the essential missing information."
+    else:
+        instruction = (
+            "Routing is uncertain. Ask the user to disambiguate the domain or answer the request "
+            "only when it is clearly a greeting or a general capabilities question."
+        )
+    return Message(
+        role="system",
+        contents=[(f"ORCHESTRATOR_POLICY={details}\nRequired behavior: {instruction}")],
+        author_name="mesh_policy",
+    )
+
+
+def create_mesh_agent(
+    credential: TokenCredential | None = None,
+) -> SpecialistMeshAgent:
+    token_credential = credential or DefaultAzureCredential()
+    project_endpoint = _required_environment("FOUNDRY_PROJECT_ENDPOINT")
+    model = _required_environment("AZURE_AI_MODEL_DEPLOYMENT_NAME")
+
+    response_client = FoundryChatClient(
+        project_endpoint=project_endpoint,
+        model=model,
+        credential=token_credential,
+    )
+    orchestrator = Agent(
+        client=response_client,
+        name="orchestrator",
+        description="Handles general, ambiguous, and policy-gated requests.",
+        instructions=ORCHESTRATOR_INSTRUCTIONS,
+        default_options={"store": False},
+    )
+
+    specialists = {
+        "billing_specialist": _create_foundry_specialist(
+            project_endpoint,
+            token_credential,
+            prefix="BILLING",
+            fallback_name="billing-agent",
+        ),
+        "iam_specialist": _create_foundry_specialist(
+            project_endpoint,
+            token_credential,
+            prefix="IAM",
+            fallback_name="iam-agent",
+        ),
+        "ticket_specialist": _create_foundry_specialist(
+            project_endpoint,
+            token_credential,
+            prefix="TICKETING",
+            fallback_name="ticket-agent",
+        ),
+        "knowledge_specialist": _create_foundry_specialist(
+            project_endpoint,
+            token_credential,
+            prefix="KNOWLEDGE_BASE",
+            fallback_name="knowledge-agent",
+        ),
+    }
+
+    return SpecialistMeshAgent(
+        router=DecisionRouter.from_environment(token_credential),
+        policy=RoutingPolicy.from_environment(),
+        orchestrator=orchestrator,
+        specialists=specialists,
+        credential=token_credential if credential is None else None,
+        max_context_messages=int(os.environ.get("ROUTING_MAX_CONTEXT_MESSAGES", "6")),
+    )
+
+
+def _create_foundry_specialist(
+    project_endpoint: str,
+    credential: TokenCredential,
+    *,
+    prefix: str,
+    fallback_name: str,
+) -> FoundryAgent:
+    name = os.environ.get(f"{prefix}_AGENT_NAME", fallback_name).strip()
+    version = os.environ.get(f"{prefix}_AGENT_VERSION", "").strip() or None
+    return FoundryAgent(
+        project_endpoint=project_endpoint,
+        agent_name=name,
+        agent_version=version,
+        credential=credential,
+        name=name,
+    )
+
+
+def _required_environment(name: str) -> str:
+    value = os.environ.get(name, "").strip()
+    if not value:
+        raise RuntimeError(f"{name} is required.")
+    return value

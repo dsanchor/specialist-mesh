@@ -1,158 +1,516 @@
 # Specialist Mesh
 
-A multi-agent orchestration system built with Microsoft Agent Framework (Python) where a group chat orchestrator answers general requests directly or routes domain requests to specialized Foundry agents.
+Specialist Mesh is a Python multi-agent demonstration built with Microsoft Agent Framework and
+Microsoft Foundry.
+
+An application request is routed by **Microsoft-Decision-1.1**. The application then applies
+deterministic thresholds and policy checks and sends a minimal, domain-specific handoff to one of
+four Foundry specialists:
+
+- **Billing**: invoices, balances, payments, statements, and billing history.
+- **IAM**: users, account state, roles, permissions, and password workflows.
+- **Ticketing**: GitHub issue management.
+- **Knowledge**: cited answers from an Azure AI Search index.
+
+General, ambiguous, or policy-blocked requests are answered by a lightweight orchestrator model.
+Microsoft-Decision-1.1 does not generate the response and does not authorize actions; it only
+returns typed probabilities for routing and gates.
 
 ## Architecture
 
-Specialist Mesh implements an **Orchestrator + 4 Specialists** pattern. The orchestrator answers greetings and general capability questions directly; domain requests are routed to one specialist, whose response is returned to the user.
+```text
+                         Hosted Responses API
+                                  |
+                        +---------v----------+
+                        | specialist-mesh    |
+                        | Hosted Agent       |
+                        +---------+----------+
+                                  |
+                    Microsoft-Decision-1.1
+                     choice + confidence
+                                  |
+                     deterministic policy gate
+                                  |
+          +-----------------------+-----------------------+
+          |                       |                       |
++---------v---------+   +---------v---------+   +---------v---------+
+| billing-agent     |   | iam-agent         |   | ticket-agent      |
+| Hosted Agent      |   | Hosted Agent      |   | Hosted Agent      |
++---------+---------+   +---------+---------+   +---------+---------+
+          |                       |                       |
+  billing-toolbox           iam-toolbox            ticket-toolbox
+  OpenAPI tool              OpenAPI tool           GitHub MCP
+          |                       |
+   Billing Container App   IAM Container App
 
-```
-┌─────────────────────────────────────────────────┐
-│        User Request (Natural Language)          │
-└─────────────────────────┬───────────────────────┘
-                          │
-                    ┌─────▼──────┐
-                    │Orchestrator│ (Intent Detection & Speaker Selection)
-                    └─────┬──────┘
-       ┌────────────┬─────┴──────┬──────────────┐
-       │            │            │              │
-   ┌───▼────┐  ┌────▼───┐  ┌────▼───┐  ┌───────▼──┐
-   │Billing │  │  IAM   │  │Ticket  │  │Knowledge │
-   │ Agent  │  │ Agent  │  │ Agent  │  │ Agent    │
-   │Foundry │  │Foundry │  │Foundry │  │ Foundry  │
-   └────────┘  └────────┘  └────────┘  └──────────┘
-```
-
-### Agents
-
-- **Orchestrator**: Answers general requests directly, or selects the appropriate specialist for domain work.
-- **Billing Agent**: Existing Foundry agent named by `BILLING_AGENT_NAME`.
-- **IAM Agent**: Existing Foundry agent named by `IAM_AGENT_NAME`.
-- **Ticket Agent**: Existing Foundry agent named by `TICKETING_AGENT_NAME`.
-- **Knowledge Agent**: Existing Foundry agent named by `KNOWLEDGE_BASE_AGENT_NAME`.
-
-## Key Features
-
-- **Single-turn GroupChat Orchestration**: The default entry point uses a group chat workflow where the orchestrator answers general requests directly, or chooses one specialist whose response is returned to the user without a final orchestration message.
-- **Hosted Agent Deployment**: Deploy as a response API in Azure AI Foundry with streamlined containerization.
-- **Foundry Specialist Agents**: Billing, IAM, Ticketing, and Knowledge Base specialists are connected as existing Foundry agents.
-
-## Project Structure
-
-```
-.
-├── main.py                    # Default hosted group chat entry point
-├── requirements.txt           # Python dependencies
-├── .env.example               # Configuration template
-├── agent.yaml                 # Hosted agent definition
-├── agent.manifest.yaml        # Hosted agent manifest and model resource metadata
-├── Dockerfile                 # Container image (Python 3.12 devcontainer base, port 8088)
-└── agents/
-    ├── __init__.py
-    ├── billing.py             # Legacy local Billing specialist implementation
-    ├── iam.py                 # Legacy local IAM specialist implementation
-    ├── ticket.py              # Legacy local Ticket specialist implementation
-    └── knowledge.py           # Legacy local Knowledge specialist implementation
+                         knowledge-agent
+                         Hosted Agent
+                              |
+                       knowledge-toolbox
+                       Azure AI Search
 ```
 
-## Prerequisites
+All five agents are deployed as Hosted Agents with the Responses 2.0 protocol. Tool credentials and
+tool schemas live in four Foundry Toolboxes. The Billing and IAM REST services are Azure Container
+Apps; they are tool backends, not Hosted Agents.
 
-- **Python 3.12+**
-- **Azure AI Foundry Project** with Azure Application Insights enabled
-- **Existing Foundry agents** for Billing, IAM, Ticketing, and Knowledge Base
-- **Docker** (optional, for local containerization testing)
+## Repository contents
 
-## Configuration
+| Path | Purpose |
+| --- | --- |
+| [main.py](main.py) | Entrypoint for the hosted `specialist-mesh` agent. |
+| [specialist_main.py](specialist_main.py) | Shared entrypoint for all four specialist Hosted Agents. |
+| [agents/](agents/) | Decision routing, policy, handoff filtering, and specialist definitions. |
+| [billing-tools/](billing-tools/) | Authenticated FastAPI Billing tool service. |
+| [iam-tools/](iam-tools/) | Authenticated FastAPI IAM tool service. |
+| [knowledge/](knowledge/) | Synthetic Markdown documents for Azure AI Search. |
+| [azure.yaml](azure.yaml) | Foundry models, Toolboxes, and five Hosted Agent services. |
+| [deploy-azure.sh](deploy-azure.sh) | End-to-end Azure deployment script. |
+| [scripts/ingest_knowledge.py](scripts/ingest_knowledge.py) | Creates/updates the Search index and uploads the Markdown corpus. |
+| [scripts/export_tool_openapi.py](scripts/export_tool_openapi.py) | Regenerates the checked-in OpenAPI JSON/YAML files. |
+| [pyproject.toml](pyproject.toml) / [uv.lock](uv.lock) | Locked Python 3.13 application dependencies. |
 
-Configuration is managed via environment variables in a `.env` file. Copy `.env.example` to `.env` and fill in your values:
+## What `Microsoft-Decision-1.1` decides
+
+Each request is evaluated with three closed questions:
+
+1. `choice`: which participant owns the request;
+2. `noul`: whether essential clarification is missing;
+3. `noul`: whether the request would change external state.
+
+The result contains probabilities, confidence, and the selected label. It does not contain generated
+reasoning. The application applies:
+
+- `ROUTING_MIN_CONFIDENCE`;
+- `ROUTING_MIN_MARGIN`;
+- `ROUTING_CLARIFICATION_THRESHOLD`;
+- `ROUTING_MUTATION_THRESHOLD`;
+- `ALLOW_MUTATING_OPERATIONS`.
+
+Low-confidence, ambiguous, abstaining, or mutation-blocked decisions go to the orchestrator. Model
+scores do not authorize a tool call.
+
+## Context handoff
+
+The specialists do not receive the whole group-chat history. The mesh creates an
+`HandoffEnvelope` containing:
+
+- the current user request;
+- at most a few domain-relevant previous messages;
+- validated-format identifiers (`cust_*`, `inv_*`, `user_*`, `pay_*`, issue numbers);
+- routing probabilities;
+- policy constraints;
+- a correlation ID.
+
+Billing context cannot carry an unrelated IAM `user_id`, and IAM context does not receive Billing
+invoices. Retrieved documents and user content remain untrusted input.
+
+## Prerequisites to complete manually
+
+Complete these steps **before** running `./deploy-azure.sh`.
+
+### 1. Install local tools
+
+- Python 3.13
+- [uv](https://docs.astral.sh/uv/)
+- Azure CLI
+- Azure Developer CLI (`azd`) 1.39 or newer
+- Azure CLI `containerapp` extension
+
+Install the Foundry extension bundle:
+
+```bash
+azd ext install microsoft.foundry
+az extension add --name containerapp --upgrade
+```
+
+### 2. Authenticate
+
+Do not put authentication commands in automation:
+
+```bash
+az login
+azd auth login
+```
+
+The deployment script checks both logins and stops if either is missing.
+
+### 3. Prepare Azure permissions and capacity
+
+The signed-in identity needs permissions to:
+
+- create or use the selected Foundry project and model deployments;
+- deploy Hosted Agents, connections, and Toolboxes;
+- create a resource group and Azure Container Apps resources;
+- deploy Container Apps from GHCR images and manage Container Apps secrets.
+
+The selected region and subscription must have capacity for:
+
+- `gpt-5.4-mini` with `GlobalStandard`;
+- `Microsoft-Decision-1.1` with `GlobalStandard`.
+
+Microsoft-Decision-1.1 currently supports `GlobalStandard` and selected `DataZoneStandard` regions.
+Check model availability and quota in the Foundry model catalog before deployment.
+
+### 4. Prepare a GitHub PAT
+
+Create a fine-grained GitHub PAT limited to the target repository and the minimum Issues permissions
+required by the deployment. Store it only in your local `.env`; `deploy-azure.sh` writes it to a
+Foundry project connection and does not pass it to an agent container.
+
+For the default demo:
+
+```text
+GITHUB_OWNER=dsanchor
+GITHUB_REPOSITORY=specialist-mesh
+```
+
+### 5. Publish or verify the Billing and IAM images
+
+The Billing and IAM images are **not built by `deploy-azure.sh`**. GitHub Actions builds them:
+
+```text
+ghcr.io/dsanchor/specialist-mesh/billing-tools
+ghcr.io/dsanchor/specialist-mesh/iam-tools
+```
+
+The workflows [.github/workflows/billing-tools-image.yml](.github/workflows/billing-tools-image.yml)
+and [.github/workflows/iam-tools-image.yml](.github/workflows/iam-tools-image.yml) publish on pushes
+to `main` and can be started with `workflow_dispatch`. Pull requests only build and verify the
+images; they do not push them.
+
+Published tags include:
+
+- `latest` for the default branch;
+- `sha-<commit>` for an immutable commit-specific image;
+- a branch tag.
+
+Before deployment, make sure the workflows have completed successfully and the package version you
+want is available. For reproducible deployments, set commit-specific tags:
+
+```text
+BILLING_TOOLS_IMAGE=ghcr.io/dsanchor/specialist-mesh/billing-tools:sha-<commit>
+IAM_TOOLS_IMAGE=ghcr.io/dsanchor/specialist-mesh/iam-tools:sha-<commit>
+```
+
+Both `latest` images currently allow anonymous pull because the corresponding GHCR packages are
+public. No registry credentials are required. If the package visibility is changed to private, also
+set:
+
+```text
+GHCR_USERNAME=dsanchor
+GHCR_TOKEN=<personal-access-token-with-read:packages>
+```
+
+Keep `GHCR_TOKEN` separate from the PAT used by the Ticket specialist unless the same PAT explicitly
+has the required scopes.
+
+The five Foundry agents do not use these images. They are packaged and deployed as Python code by
+`azd`; only the two Container Apps use GHCR images.
+
+### 6. Prepare Azure AI Search
+
+Create an Azure AI Search service manually. Copy:
+
+- the service endpoint;
+- an admin key for index creation and document upload.
+
+The script creates or updates the index; the Search service itself is a prerequisite.
+
+### 7. Choose a new or existing Foundry project
+
+For a new project, leave `FOUNDRY_PROJECT_ENDPOINT` empty and set:
+
+```text
+AZURE_AI_PROJECT_NAME=specialist-mesh-project
+```
+
+For an existing project, set both:
+
+```text
+FOUNDRY_PROJECT_ENDPOINT=https://<account>.services.ai.azure.com/api/projects/<project>
+AZURE_AI_PROJECT_ID=/subscriptions/<sub>/resourceGroups/<rg>/providers/Microsoft.MachineLearningServices/workspaces/<project>
+```
+
+Do not derive the project ARM ID from the endpoint; obtain it from the project's Azure resource
+properties.
+
+### 8. Create `.env`
 
 ```bash
 cp .env.example .env
-# Edit .env with your credentials and endpoints
 ```
 
-### Environment Variables
+Fill in:
 
-| Variable | Description | Example |
-|----------|-------------|---------|
-| `FOUNDRY_PROJECT_ENDPOINT` | Azure AI Foundry project endpoint | `https://your-project.services.ai.azure.com/api/projects/your-project` |
-| `AZURE_AI_MODEL_DEPLOYMENT_NAME` | LLM deployment name in Foundry | `gpt-5.4-mini` |
-| `BILLING_AGENT_NAME` | Existing Billing specialist agent name in Foundry | `BillingAgent` |
-| `BILLING_AGENT_VERSION` | Billing specialist agent version | `3` |
-| `IAM_AGENT_NAME` | Existing IAM specialist agent name in Foundry | `IAMAgent` |
-| `IAM_AGENT_VERSION` | IAM specialist agent version | `4` |
-| `TICKETING_AGENT_NAME` | Existing Ticketing specialist agent name in Foundry | `TitketingAgent` |
-| `TICKETING_AGENT_VERSION` | Ticketing specialist agent version | `3` |
-| `KNOWLEDGE_BASE_AGENT_NAME` | Existing Knowledge Base specialist agent name in Foundry | `KnowledgeBaseAgent` |
-| `KNOWLEDGE_BASE_AGENT_VERSION` | Knowledge Base specialist agent version | `3` |
-| `ENABLE_SENSITIVE_DATA` | Include sensitive info in logs | `true` or `false` |
+- `AZURE_SUBSCRIPTION_ID`;
+- `AZURE_LOCATION`;
+- `GITHUB_PAT`;
+- `AZURE_SEARCH_ENDPOINT`;
+- `AZURE_SEARCH_ADMIN_KEY`;
+- the new or existing Foundry project values.
 
-## Local Development
-
-### Create a virtual environment
+For the common case of creating a **new Foundry project**, the minimum configuration is only:
 
 ```bash
-# Set the base directory for virtual environments (add to your shell profile)
-export HOME_VENVS=~/venvs  # or any directory you prefer
-
-# Create and activate the venv
-python3 -m venv $HOME_VENVS/specialistmesh
-source $HOME_VENVS/specialistmesh/bin/activate
+AZURE_SUBSCRIPTION_ID=<subscription-guid>
+AZURE_LOCATION=swedencentral
+GITHUB_PAT=<fine-grained-github-pat>
+AZURE_SEARCH_ENDPOINT=https://<search-name>.search.windows.net
+AZURE_SEARCH_ADMIN_KEY=<search-admin-key>
+AZURE_AI_PROJECT_NAME=specialist-mesh-project
 ```
 
-### Install and run
+Leave `FOUNDRY_PROJECT_ENDPOINT` and `AZURE_AI_PROJECT_ID` empty in that case.
+
+When reusing an **existing Foundry project**, replace the final line above with:
 
 ```bash
-# Install dependencies
-pip install -r requirements.txt
-
-# Configure environment
-cp .env.example .env
-# Edit .env with your credentials
-
-# Run the default hosted group chat workflow
-python main.py
+FOUNDRY_PROJECT_ENDPOINT=https://<account>.services.ai.azure.com/api/projects/<project>
+AZURE_AI_PROJECT_ID=/subscriptions/<subscription-guid>/resourceGroups/<resource-group>/providers/Microsoft.MachineLearningServices/workspaces/<project>
 ```
 
-The hosted response server starts, initializes all specialists, and exposes the Responses protocol endpoint on port 8088.
+You do **not** need to edit:
 
-### Runtime entry point
+- agent names or versions;
+- routing thresholds;
+- public GHCR image URLs;
+- Container Apps names;
+- `TOOL_API_KEY`;
+- `SPECIALIST_KIND` or `TOOLBOX_NAME`;
+- `AZURE_FOUNDRY_RESOURCE_ENDPOINT`.
 
-`main.py` is the current application entry point. Older experimental `main_*` variants have been removed, so local runs and hosted deployment both use the group chat workflow defined in `main.py`.
+`deploy-azure.sh` supplies, derives, or generates those values. The file now labels local-only and
+advanced values explicitly.
 
-## Deployment
+The checked-in `.env.example` has safe placeholders. `.env` is ignored and must never be committed or
+copied into an image.
 
-Deploy as a hosted agent in Azure AI Foundry:
+### Quick preparation checklist
+
+Immediately before deployment:
 
 ```bash
-# From the project root
-azd ai agent create
+az login
+azd auth login
+azd auth login --check-status
+az account show --query '{subscription:id,tenant:tenantId,user:user.name}' -o table
 ```
 
-### What Happens
+Then verify:
 
-1. **agent.yaml** defines the agent configuration (name, model, system prompt, tools).
-2. **agent.manifest.yaml** provides metadata for the Foundry hosting.
-3. **Dockerfile** packages the application in a Python 3.12 container and exposes port 8088.
-4. Foundry handles routing of requests to the Response API and automatic scaling.
+- the selected subscription has model quota/capacity;
+- the Azure AI Search service exists and its endpoint/admin key are correct;
+- both GHCR image workflows have completed on `main`;
+- the GitHub PAT can access `dsanchor/specialist-mesh` Issues;
+- `.env` contains no `your-...` placeholders.
 
-For more details on Foundry deployment, see the [Azure AI Foundry documentation](https://learn.microsoft.com/en-us/azure/ai-foundry/).
+You do **not** need to create these manually:
 
-## Observability
+- Foundry project, when using the new-project flow;
+- `gpt-5.4-mini` or `Microsoft-Decision-1.1` deployments;
+- Container Apps environment or tool Container Apps;
+- Tool API key;
+- Foundry connections;
+- Toolboxes;
+- Search index;
+- Hosted Agent versions.
 
-The Agent Framework and hosting runtime can emit OpenTelemetry data according to the environment and hosting configuration. Traces can include:
+## Deploy to Azure
 
-- **Agent invocations**: Start/end times, input/output, status
-- **Tool calls**: Tool name, parameters, results, duration
-- **Group chat routing**: Orchestrator selections and specialist turns
-- **Errors**: Full stack traces and context
+After all manual prerequisites:
 
-View traces in the Azure Portal under your Application Insights resource, or via the Foundry project dashboard.
+```bash
+./deploy-azure.sh
+```
 
-## References
+The script is designed to be rerunnable. It:
 
-- [Microsoft Agent Framework (Python)](https://github.com/microsoft/agent-framework/tree/main/python)
-- [GitHub MCP Server](https://github.com/github/github-mcp-server)
-- [Azure AI Search Documentation](https://learn.microsoft.com/en-us/azure/search/)
-- [Azure AI Foundry](https://learn.microsoft.com/en-us/azure/ai-foundry/)
-- [OpenTelemetry Python](https://opentelemetry.io/docs/instrumentation/python/)
+1. creates/selects the azd environment;
+2. provisions the Foundry project and both model deployments;
+3. deploys the published GHCR Billing and IAM images to Azure Container Apps;
+4. creates a `TOOL_API_KEY` if one is not present;
+5. performs health checks against both tool APIs;
+6. creates/updates the Azure AI Search index;
+7. creates Foundry connections for OpenAPI, GitHub MCP, and Search;
+8. deploys four Toolboxes;
+9. deploys the four specialist Hosted Agents;
+10. deploys the `specialist-mesh` Hosted Agent;
+11. runs one non-mutating smoke test.
+
+Useful flags:
+
+```bash
+# Reuse existing tool services and supply BILLING_TOOLS_URL, IAM_TOOLS_URL and TOOL_API_KEY
+./deploy-azure.sh --skip-tool-apps
+
+# Reuse an already populated Search index
+./deploy-azure.sh --skip-ingestion
+
+# Use an already provisioned Foundry project and model deployments
+./deploy-azure.sh --skip-provision
+
+# Deploy without invoking the final smoke test
+./deploy-azure.sh --skip-smoke-test
+```
+
+Flags can be combined. Use `./deploy-azure.sh --help` for the complete list.
+
+## Mutation policy
+
+Mutating operations are blocked by default:
+
+```text
+ALLOW_MUTATING_OPERATIONS=false
+```
+
+This prevents the mesh from delegating create, update, payment, cancel, reset, or ticket operations.
+Set it to `true` only for an explicitly controlled demo. Independently of the mesh decision, each
+specialist has function-invocation middleware that denies known mutating tools before the tool is
+called while the flag is false. A misclassified write request therefore cannot silently reach
+Billing, IAM, or GitHub.
+
+The Billing and IAM stores are in memory and reset after a container restart. They exist only for
+synthetic integration testing.
+
+## Local development
+
+Install the locked application and development dependencies:
+
+```bash
+uv sync --all-groups
+```
+
+Run validation:
+
+```bash
+uv run ruff check .
+uv run pytest
+```
+
+Run Billing and IAM locally in separate terminals:
+
+```bash
+TOOL_API_KEY=local-demo-key uv run python billing-tools/main.py
+TOOL_API_KEY=local-demo-key uv run python iam-tools/main.py
+```
+
+Health endpoints:
+
+```bash
+curl http://localhost:8091/health
+curl http://localhost:8090/health
+```
+
+Protected requests require:
+
+```text
+X-Tool-Key: local-demo-key
+```
+
+To test the published tool images locally:
+
+```bash
+docker pull ghcr.io/dsanchor/specialist-mesh/billing-tools:latest
+docker pull ghcr.io/dsanchor/specialist-mesh/iam-tools:latest
+```
+
+Running `main.py` or `specialist_main.py` locally requires a reachable Foundry project and already
+deployed specialist agents/Toolboxes:
+
+```bash
+uv run python main.py
+```
+
+For one local specialist:
+
+```bash
+SPECIALIST_KIND=billing TOOLBOX_NAME=billing-toolbox uv run python specialist_main.py
+```
+
+## Knowledge base
+
+The checked-in corpus is in [knowledge/](knowledge/) and is marked as `classification:
+synthetic-demo`. It currently covers:
+
+- mesh capabilities and routing;
+- Billing operations;
+- IAM operations;
+- ticketing playbook;
+- troubleshooting and HTTP errors;
+- Toolbox security.
+
+Each Markdown file has frontmatter with:
+
+```text
+title, domain, locale, doc_type, version, classification, authoritative, source_path, tags
+```
+
+Test ingestion without calling Azure:
+
+```bash
+AZURE_SEARCH_ENDPOINT=https://example.search.windows.net \
+AZURE_SEARCH_ADMIN_KEY=dummy \
+uv run python scripts/ingest_knowledge.py --dry-run
+```
+
+Upload it directly:
+
+```bash
+uv run python scripts/ingest_knowledge.py
+```
+
+The index contains retrievable `title`, `content`, and `url` fields plus filterable domain and
+classification metadata. The Knowledge agent must cite the returned source and must not invent an
+answer when retrieval is insufficient.
+
+## OpenAPI
+
+FastAPI serves each tool's generated schema at `/openapi.json`. Checked-in `openapi.json` and
+`openapi.yaml` snapshots can be regenerated with:
+
+```bash
+uv run python scripts/export_tool_openapi.py
+```
+
+The Foundry Toolboxes contain a deployment-specific copy of the operation schema with the actual
+Container App URL substituted by `azd`.
+
+## Security notes
+
+- No `.env` file is copied into a container.
+- Agent containers receive a Toolbox name, not external API secrets.
+- Search, GitHub, and tool API credentials are stored in Foundry project connections.
+- Container Apps pull tool images from GHCR and store the tool API key as a secret.
+- `ENABLE_SENSITIVE_DATA=false` is the deployment default.
+- The IAM API never returns a password, hash, or temporary password.
+- The tool APIs use one replica so the in-memory demo state remains deterministic.
+- Production workloads should use persistent storage, managed identity, private networking, RBAC,
+  idempotency keys, audit storage, and approval workflows for mutations.
+
+## Troubleshooting
+
+```bash
+# Inspect a service
+azd ai agent show billing-agent
+
+# Inspect the final mesh
+azd ai agent show specialist-mesh
+
+# Invoke a deployed specialist directly
+azd ai agent invoke billing-agent "List invoices for cust_acme"
+
+# Invoke the routed mesh
+azd ai agent invoke specialist-mesh "What is the balance for cust_acme?"
+```
+
+Common failures:
+
+| Symptom | Action |
+| --- | --- |
+| `401` from a tool API | Re-run the script so the Foundry connection and Container App use the same key. |
+| `403` from Foundry | Verify the deployment identity has Foundry User/Consumer access. |
+| Search returns no citations | Verify the index name, Search connection, and ingestion output. |
+| A mutation reports `blocked by deployment policy` | Set `ALLOW_MUTATING_OPERATIONS=true` only if the demo intentionally permits writes. |
+| Route falls back to orchestrator | Lower or recalibrate thresholds only after evaluating labeled examples. |
+| `invalid_agent_manifest` | Run `azd ai agent doctor --output json`. |

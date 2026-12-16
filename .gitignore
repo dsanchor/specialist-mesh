@@ -8,5 +8,11 @@
 .squad-workstream
 .env
 .env.*
+.env
+.venv/
+.azure/
 __pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
 .checkpoints/

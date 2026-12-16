@@ -1,52 +1,37 @@
-# IAM Tools REST Service
+# IAM Tools API
 
-REST service in Python that exposes the same IAM operations and JSON payloads as the IAM agent tools.
+FastAPI service for the synthetic IAM Toolbox.
 
-## Run
+The service is deployed by the root [deploy-azure.sh](../deploy-azure.sh) as an Azure Container App.
+It requires `TOOL_API_KEY`; protected requests use the `X-Tool-Key` header.
 
-```bash
-python iam-tools/main.py
-```
-
-The service listens on `http://0.0.0.0:8090` by default.
-
-The OpenAPI document is available in [openapi.yaml](openapi.yaml) and [openapi.json](openapi.json), and from the running service at `GET /openapi.yaml` and `GET /openapi.json`.
-
-## Docker
-
-Build and run locally:
+## Local run
 
 ```bash
-docker build -t iam-tools:local iam-tools
-docker run --rm -p 8090:8090 iam-tools:local
+TOOL_API_KEY=local-demo-key uv run --with-requirements iam-tools/requirements.txt \
+  uvicorn main:app --app-dir iam-tools --host 0.0.0.0 --port 8090
 ```
 
-The GitHub Actions workflow publishes the image to:
+Endpoints:
 
 ```text
-ghcr.io/dsanchor/specialist-mesh/iam-tools
+GET    /health
+GET    /users/{user_id}
+GET    /users/{user_id}/permissions
+POST   /users
+POST   /users/{user_id}/reset-password
+POST   /users/{user_id}/change-password
+POST   /users/{user_id}/disable
+POST   /users/{user_id}/enable
+POST   /users/{user_id}/roles/{role}
+DELETE /users/{user_id}/roles/{role}
 ```
 
-## Operations
+The API never returns a password or password hash. Reset operations return only an out-of-band demo
+status. All data is synthetic and stored in memory.
 
-| Tool operation | Method | Endpoint | Body |
-| --- | --- | --- | --- |
-| `get_user` | `GET` | `/users/{user_id}` | None |
-| `get_user_permissions` | `GET` | `/users/{user_id}/permissions` | None |
-| `create_user` | `POST` | `/users` | `{"user_id":"user_new","email":"new@example.com","display_name":"New User"}` |
-| `reset_password` | `POST` | `/users/{user_id}/reset-password` | None |
-| `change_password` | `POST` | `/users/{user_id}/change-password` | `{"old_password":"ChangeMe123!","new_password":"NewPass123!"}` |
-| `disable_user` | `POST` | `/users/{user_id}/disable` | Optional: `{"reason":"Disabled by administrator"}` |
-| `enable_user` | `POST` | `/users/{user_id}/enable` | None |
-| `assign_role` | `POST` | `/users/{user_id}/roles/{role}` | None |
-| `revoke_role` | `DELETE` | `/users/{user_id}/roles/{role}` | None |
-
-## Examples
+The OpenAPI document is served at `/openapi.json`; regenerate checked-in snapshots from the root:
 
 ```bash
-curl http://localhost:8090/users/user_jdoe
-curl http://localhost:8090/users/user_jdoe/permissions
-curl -X POST http://localhost:8090/users/user_jdoe/reset-password
-curl -X POST http://localhost:8090/users/user_jdoe/roles/support
-curl -X DELETE http://localhost:8090/users/user_jdoe/roles/support
+uv run python scripts/export_tool_openapi.py
 ```

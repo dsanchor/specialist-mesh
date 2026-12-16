@@ -2,118 +2,28 @@
   "openapi": "3.1.0",
   "info": {
     "title": "IAM Tools REST Service",
-    "version": "1.0.0",
-    "description": "REST API that exposes the same IAM operations and JSON payloads as the IAM agent tools."
+    "description": "Synthetic IAM operations exposed to Foundry through an OpenAPI toolbox.",
+    "version": "2.0.0"
   },
-  "servers": [
-    {
-      "url": "http://localhost:8090",
-      "description": "Local development server"
-    }
-  ],
-  "tags": [
-    {
-      "name": "Health"
-    },
-    {
-      "name": "Users"
-    },
-    {
-      "name": "Passwords"
-    },
-    {
-      "name": "Roles"
-    },
-    {
-      "name": "Permissions"
-    }
-  ],
   "paths": {
     "/health": {
       "get": {
         "tags": [
           "Health"
         ],
-        "summary": "Check service health",
+        "summary": "Health",
         "operationId": "healthCheck",
         "responses": {
           "200": {
-            "description": "Service health status.",
+            "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HealthResponse"
-                },
-                "examples": {
-                  "ok": {
-                    "value": {
-                      "status": "ok"
-                    }
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/users": {
-      "post": {
-        "tags": [
-          "Users"
-        ],
-        "summary": "Create a new user account",
-        "operationId": "createUser",
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/CreateUserRequest"
-              },
-              "examples": {
-                "newUser": {
-                  "value": {
-                    "user_id": "user_new",
-                    "email": "new@example.com",
-                    "display_name": "New User"
-                  }
-                }
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Created user record, or an error payload if the user already exists.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "oneOf": [
-                    {
-                      "$ref": "#/components/schemas/UserRecord"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ErrorResponse"
-                    }
-                  ]
-                },
-                "examples": {
-                  "created": {
-                    "value": {
-                      "user_id": "user_new",
-                      "email": "new@example.com",
-                      "display_name": "New User",
-                      "status": "active",
-                      "password": "ChangeMe123!",
-                      "created_at": "2026-06-25T06:26:55.074476+00:00"
-                    }
+                  "additionalProperties": {
+                    "type": "string"
                   },
-                  "alreadyExists": {
-                    "value": {
-                      "error": "User user_new already exists"
-                    }
-                  }
+                  "type": "object",
+                  "title": "Response Healthcheck"
                 }
               }
             }
@@ -126,47 +36,41 @@
         "tags": [
           "Users"
         ],
-        "summary": "Get user profile details by user ID",
+        "summary": "Get User",
         "operationId": "getUser",
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
         "parameters": [
           {
-            "$ref": "#/components/parameters/UserId"
+            "name": "user_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "User Id"
+            }
           }
         ],
         "responses": {
           "200": {
-            "description": "User profile details, or an error payload if the user is not found.",
+            "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
-                  "oneOf": [
-                    {
-                      "$ref": "#/components/schemas/UserDetailsResponse"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ErrorResponse"
-                    }
-                  ]
-                },
-                "examples": {
-                  "found": {
-                    "value": {
-                      "user_id": "user_jdoe",
-                      "email": "john.doe@acme.com",
-                      "display_name": "John Doe",
-                      "status": "active",
-                      "roles": [
-                        "admin",
-                        "billing-admin"
-                      ],
-                      "created_at": "2026-06-25T06:26:25.565180+00:00"
-                    }
-                  },
-                  "notFound": {
-                    "value": {
-                      "error": "User user_missing not found"
-                    }
-                  }
+                  "$ref": "#/components/schemas/UserDetailsResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -179,53 +83,41 @@
         "tags": [
           "Permissions"
         ],
-        "summary": "Get effective permissions for a user",
+        "summary": "Get User Permissions",
         "operationId": "getUserPermissions",
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
         "parameters": [
           {
-            "$ref": "#/components/parameters/UserId"
+            "name": "user_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "User Id"
+            }
           }
         ],
         "responses": {
           "200": {
-            "description": "Effective roles and permissions, or an error payload if the user is not found.",
+            "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
-                  "oneOf": [
-                    {
-                      "$ref": "#/components/schemas/UserPermissionsResponse"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ErrorResponse"
-                    }
-                  ]
-                },
-                "examples": {
-                  "permissions": {
-                    "value": {
-                      "user_id": "user_jdoe",
-                      "roles": [
-                        "admin",
-                        "billing-admin"
-                      ],
-                      "permissions": [
-                        "billing:read",
-                        "billing:refund",
-                        "billing:write",
-                        "roles:assign",
-                        "roles:revoke",
-                        "users:create",
-                        "users:disable"
-                      ],
-                      "retrieved_at": "2026-06-25T06:26:30.215536+00:00"
-                    }
-                  },
-                  "notFound": {
-                    "value": {
-                      "error": "User user_missing not found"
-                    }
-                  }
+                  "$ref": "#/components/schemas/UserPermissionsResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -233,46 +125,92 @@
         }
       }
     },
+    "/users": {
+      "post": {
+        "tags": [
+          "Users"
+        ],
+        "summary": "Create User",
+        "operationId": "createUser",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateUserRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserDetailsResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ]
+      }
+    },
     "/users/{user_id}/reset-password": {
       "post": {
         "tags": [
           "Passwords"
         ],
-        "summary": "Reset a user's password and issue a temporary password",
+        "summary": "Reset Password",
         "operationId": "resetPassword",
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
         "parameters": [
           {
-            "$ref": "#/components/parameters/UserId"
+            "name": "user_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "User Id"
+            }
           }
         ],
         "responses": {
           "200": {
-            "description": "Temporary password details, or an error payload if the user is not found.",
+            "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
-                  "oneOf": [
-                    {
-                      "$ref": "#/components/schemas/ResetPasswordResponse"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ErrorResponse"
-                    }
-                  ]
-                },
-                "examples": {
-                  "reset": {
-                    "value": {
-                      "user_id": "user_jdoe",
-                      "temporary_password": "TempPass123!",
-                      "reset_at": "2026-06-25T06:26:55.129433+00:00"
-                    }
-                  },
-                  "notFound": {
-                    "value": {
-                      "error": "User user_missing not found"
-                    }
-                  }
+                  "$ref": "#/components/schemas/ResetPasswordResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -285,11 +223,22 @@
         "tags": [
           "Passwords"
         ],
-        "summary": "Change a user's password when the old password matches",
+        "summary": "Change Password",
         "operationId": "changePassword",
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
         "parameters": [
           {
-            "$ref": "#/components/parameters/UserId"
+            "name": "user_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "User Id"
+            }
           }
         ],
         "requestBody": {
@@ -298,46 +247,31 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/ChangePasswordRequest"
-              },
-              "examples": {
-                "changePassword": {
-                  "value": {
-                    "old_password": "ChangeMe123!",
-                    "new_password": "NewPass123!"
-                  }
-                }
               }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "Password change status, or an error payload if validation fails.",
+            "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
-                  "oneOf": [
-                    {
-                      "$ref": "#/components/schemas/ChangePasswordResponse"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ErrorResponse"
-                    }
-                  ]
-                },
-                "examples": {
-                  "changed": {
-                    "value": {
-                      "user_id": "user_jdoe",
-                      "changed_at": "2026-06-25T06:26:55.086066+00:00",
-                      "status": "password_updated"
-                    }
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string"
                   },
-                  "oldPasswordMismatch": {
-                    "value": {
-                      "error": "Old password does not match for user user_jdoe"
-                    }
-                  }
+                  "title": "Response Changepassword"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -350,59 +284,55 @@
         "tags": [
           "Users"
         ],
-        "summary": "Disable a user account",
+        "summary": "Disable User",
         "operationId": "disableUser",
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
         "parameters": [
           {
-            "$ref": "#/components/parameters/UserId"
+            "name": "user_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "User Id"
+            }
           }
         ],
         "requestBody": {
-          "required": false,
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/DisableUserRequest"
-              },
-              "examples": {
-                "disable": {
-                  "value": {
-                    "reason": "Disabled by administrator"
-                  }
-                }
               }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "Disabled user status, or an error payload if the user is not found.",
+            "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
-                  "oneOf": [
-                    {
-                      "$ref": "#/components/schemas/DisableUserResponse"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ErrorResponse"
-                    }
-                  ]
-                },
-                "examples": {
-                  "disabled": {
-                    "value": {
-                      "user_id": "user_dprince",
-                      "status": "disabled",
-                      "reason": "Disabled by administrator",
-                      "updated_at": "2026-06-25T06:26:55.101211+00:00"
-                    }
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string"
                   },
-                  "notFound": {
-                    "value": {
-                      "error": "User user_missing not found"
-                    }
-                  }
+                  "title": "Response Disableuser"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -415,41 +345,45 @@
         "tags": [
           "Users"
         ],
-        "summary": "Enable a disabled user account",
+        "summary": "Enable User",
         "operationId": "enableUser",
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
         "parameters": [
           {
-            "$ref": "#/components/parameters/UserId"
+            "name": "user_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "User Id"
+            }
           }
         ],
         "responses": {
           "200": {
-            "description": "Enabled user status, or an error payload if the user is not found.",
+            "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
-                  "oneOf": [
-                    {
-                      "$ref": "#/components/schemas/EnableUserResponse"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ErrorResponse"
-                    }
-                  ]
-                },
-                "examples": {
-                  "enabled": {
-                    "value": {
-                      "user_id": "user_dprince",
-                      "status": "active",
-                      "updated_at": "2026-06-25T06:26:55.115281+00:00"
-                    }
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string"
                   },
-                  "notFound": {
-                    "value": {
-                      "error": "User user_missing not found"
-                    }
-                  }
+                  "title": "Response Enableuser"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -462,48 +396,64 @@
         "tags": [
           "Roles"
         ],
-        "summary": "Assign a role to a user",
+        "summary": "Assign Role",
         "operationId": "assignRole",
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
         "parameters": [
           {
-            "$ref": "#/components/parameters/UserId"
+            "name": "user_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "User Id"
+            }
           },
           {
-            "$ref": "#/components/parameters/Role"
+            "name": "role",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Role"
+            }
           }
         ],
         "responses": {
           "200": {
-            "description": "Updated role list, or an error payload if the user is not found.",
+            "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
-                  "oneOf": [
-                    {
-                      "$ref": "#/components/schemas/RoleMutationResponse"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ErrorResponse"
-                    }
-                  ]
-                },
-                "examples": {
-                  "assigned": {
-                    "value": {
-                      "user_id": "user_jdoe",
-                      "roles": [
-                        "admin",
-                        "billing-admin",
-                        "support"
-                      ],
-                      "updated_at": "2026-06-25T06:26:30.229024+00:00"
-                    }
+                  "type": "object",
+                  "additionalProperties": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      }
+                    ]
                   },
-                  "notFound": {
-                    "value": {
-                      "error": "User user_missing not found"
-                    }
-                  }
+                  "title": "Response Assignrole"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -514,47 +464,64 @@
         "tags": [
           "Roles"
         ],
-        "summary": "Revoke a role from a user",
+        "summary": "Revoke Role",
         "operationId": "revokeRole",
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
         "parameters": [
           {
-            "$ref": "#/components/parameters/UserId"
+            "name": "user_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "User Id"
+            }
           },
           {
-            "$ref": "#/components/parameters/Role"
+            "name": "role",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Role"
+            }
           }
         ],
         "responses": {
           "200": {
-            "description": "Updated role list, or an error payload if the user is not found.",
+            "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
-                  "oneOf": [
-                    {
-                      "$ref": "#/components/schemas/RoleMutationResponse"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ErrorResponse"
-                    }
-                  ]
-                },
-                "examples": {
-                  "revoked": {
-                    "value": {
-                      "user_id": "user_jdoe",
-                      "roles": [
-                        "admin",
-                        "billing-admin"
-                      ],
-                      "updated_at": "2026-06-25T06:26:30.239630+00:00"
-                    }
+                  "type": "object",
+                  "additionalProperties": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      }
+                    ]
                   },
-                  "notFound": {
-                    "value": {
-                      "error": "User user_missing not found"
-                    }
-                  }
+                  "title": "Response Revokerole"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -564,323 +531,241 @@
     }
   },
   "components": {
-    "parameters": {
-      "UserId": {
-        "name": "user_id",
-        "in": "path",
-        "required": true,
-        "schema": {
-          "type": "string"
-        },
-        "example": "user_jdoe"
-      },
-      "Role": {
-        "name": "role",
-        "in": "path",
-        "required": true,
-        "schema": {
-          "type": "string",
-          "enum": [
-            "admin",
-            "billing-admin",
-            "support",
-            "reader"
-          ]
-        },
-        "example": "support"
-      }
-    },
     "schemas": {
-      "HealthResponse": {
-        "type": "object",
-        "required": [
-          "status"
-        ],
+      "ChangePasswordRequest": {
         "properties": {
-          "status": {
+          "old_password": {
             "type": "string",
-            "example": "ok"
+            "minLength": 1,
+            "title": "Old Password"
+          },
+          "new_password": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 12,
+            "title": "New Password"
           }
-        }
-      },
-      "ErrorResponse": {
+        },
         "type": "object",
         "required": [
-          "error"
+          "old_password",
+          "new_password"
         ],
-        "properties": {
-          "error": {
-            "type": "string"
-          }
-        }
+        "title": "ChangePasswordRequest"
       },
       "CreateUserRequest": {
+        "properties": {
+          "user_id": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "User Id"
+          },
+          "email": {
+            "type": "string",
+            "maxLength": 320,
+            "minLength": 3,
+            "title": "Email"
+          },
+          "display_name": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Display Name"
+          }
+        },
         "type": "object",
         "required": [
           "user_id",
           "email",
           "display_name"
         ],
-        "properties": {
-          "user_id": {
-            "type": "string"
-          },
-          "email": {
-            "type": "string",
-            "format": "email"
-          },
-          "display_name": {
-            "type": "string"
-          }
-        }
-      },
-      "ChangePasswordRequest": {
-        "type": "object",
-        "required": [
-          "old_password",
-          "new_password"
-        ],
-        "properties": {
-          "old_password": {
-            "type": "string"
-          },
-          "new_password": {
-            "type": "string"
-          }
-        }
+        "title": "CreateUserRequest"
       },
       "DisableUserRequest": {
-        "type": "object",
         "properties": {
           "reason": {
             "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Reason",
             "default": "Disabled by administrator"
           }
-        }
-      },
-      "UserRecord": {
+        },
         "type": "object",
-        "required": [
-          "user_id",
-          "email",
-          "display_name",
-          "status",
-          "password",
-          "created_at"
-        ],
-        "properties": {
-          "user_id": {
-            "type": "string"
-          },
-          "email": {
-            "type": "string",
-            "format": "email"
-          },
-          "display_name": {
-            "type": "string"
-          },
-          "status": {
-            "type": "string",
-            "enum": [
-              "active",
-              "disabled"
-            ]
-          },
-          "password": {
-            "type": "string"
-          },
-          "created_at": {
-            "type": "string",
-            "format": "date-time"
-          }
-        }
+        "title": "DisableUserRequest"
       },
-      "UserDetailsResponse": {
-        "type": "object",
-        "required": [
-          "user_id",
-          "email",
-          "display_name",
-          "status",
-          "roles",
-          "created_at"
-        ],
+      "HTTPValidationError": {
         "properties": {
-          "user_id": {
-            "type": "string"
-          },
-          "email": {
-            "type": "string",
-            "format": "email"
-          },
-          "display_name": {
-            "type": "string"
-          },
-          "status": {
-            "type": "string",
-            "enum": [
-              "active",
-              "disabled"
-            ]
-          },
-          "roles": {
-            "type": "array",
+          "detail": {
             "items": {
-              "type": "string"
-            }
-          },
-          "created_at": {
-            "type": "string",
-            "format": "date-time"
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "type": "array",
+            "title": "Detail"
           }
-        }
-      },
-      "UserPermissionsResponse": {
+        },
         "type": "object",
-        "required": [
-          "user_id",
-          "roles",
-          "permissions",
-          "retrieved_at"
-        ],
-        "properties": {
-          "user_id": {
-            "type": "string"
-          },
-          "roles": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "permissions": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "retrieved_at": {
-            "type": "string",
-            "format": "date-time"
-          }
-        }
+        "title": "HTTPValidationError"
       },
       "ResetPasswordResponse": {
-        "type": "object",
-        "required": [
-          "user_id",
-          "temporary_password",
-          "reset_at"
-        ],
         "properties": {
           "user_id": {
-            "type": "string"
+            "type": "string",
+            "title": "User Id"
           },
-          "temporary_password": {
-            "type": "string"
+          "status": {
+            "type": "string",
+            "const": "reset_initiated",
+            "title": "Status"
+          },
+          "delivery": {
+            "type": "string",
+            "const": "out_of_band_demo",
+            "title": "Delivery"
           },
           "reset_at": {
             "type": "string",
-            "format": "date-time"
+            "title": "Reset At"
           }
-        }
-      },
-      "ChangePasswordResponse": {
-        "type": "object",
-        "required": [
-          "user_id",
-          "changed_at",
-          "status"
-        ],
-        "properties": {
-          "user_id": {
-            "type": "string"
-          },
-          "changed_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "status": {
-            "type": "string",
-            "enum": [
-              "password_updated"
-            ]
-          }
-        }
-      },
-      "DisableUserResponse": {
+        },
         "type": "object",
         "required": [
           "user_id",
           "status",
-          "reason",
-          "updated_at"
+          "delivery"
         ],
+        "title": "ResetPasswordResponse"
+      },
+      "UserDetailsResponse": {
         "properties": {
           "user_id": {
-            "type": "string"
+            "type": "string",
+            "title": "User Id"
+          },
+          "email": {
+            "type": "string",
+            "title": "Email"
+          },
+          "display_name": {
+            "type": "string",
+            "title": "Display Name"
           },
           "status": {
             "type": "string",
             "enum": [
+              "active",
               "disabled"
-            ]
+            ],
+            "title": "Status",
+            "default": "active"
           },
-          "reason": {
-            "type": "string"
-          },
-          "updated_at": {
+          "created_at": {
             "type": "string",
-            "format": "date-time"
+            "title": "Created At"
+          },
+          "roles": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Roles"
           }
-        }
-      },
-      "EnableUserResponse": {
+        },
         "type": "object",
         "required": [
           "user_id",
-          "status",
-          "updated_at"
+          "email",
+          "display_name",
+          "roles"
         ],
+        "title": "UserDetailsResponse"
+      },
+      "UserPermissionsResponse": {
         "properties": {
           "user_id": {
-            "type": "string"
-          },
-          "status": {
             "type": "string",
-            "enum": [
-              "active"
-            ]
+            "title": "User Id"
           },
-          "updated_at": {
+          "roles": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Roles"
+          },
+          "permissions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Permissions"
+          },
+          "retrieved_at": {
             "type": "string",
-            "format": "date-time"
+            "title": "Retrieved At"
           }
-        }
-      },
-      "RoleMutationResponse": {
+        },
         "type": "object",
         "required": [
           "user_id",
           "roles",
-          "updated_at"
+          "permissions"
         ],
+        "title": "UserPermissionsResponse"
+      },
+      "ValidationError": {
         "properties": {
-          "user_id": {
-            "type": "string"
-          },
-          "roles": {
-            "type": "array",
+          "loc": {
             "items": {
-              "type": "string"
-            }
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Location"
           },
-          "updated_at": {
+          "msg": {
             "type": "string",
-            "format": "date-time"
+            "title": "Message"
+          },
+          "type": {
+            "type": "string",
+            "title": "Error Type"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "ctx": {
+            "type": "object",
+            "title": "Context"
           }
-        }
+        },
+        "type": "object",
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError"
+      }
+    },
+    "securitySchemes": {
+      "APIKeyHeader": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-Tool-Key"
       }
     }
-  }
+  },
+  "servers": [
+    {
+      "url": "http://localhost:8090"
+    }
+  ]
 }

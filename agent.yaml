@@ -1,14 +1,17 @@
 kind: hosted
-name: SpecialistMesh
+name: specialist-mesh
 protocols:
   - protocol: responses
-    version: 1.0.0
+    version: 2.0.0
 resources:
   cpu: '1.0'
   memory: 2.0Gi
 environment_variables:
   - name: AZURE_AI_MODEL_DEPLOYMENT_NAME
     value: ${AZURE_AI_MODEL_DEPLOYMENT_NAME}
+  - name: AZURE_FOUNDRY_RESOURCE_ENDPOINT
+    value: ${AZURE_FOUNDRY_RESOURCE_ENDPOINT}
+  - name: AZURE_DECISION_DEPLOYMENT_NAME
+    value: ${AZURE_DECISION_DEPLOYMENT_NAME}
   - name: ENABLE_SENSITIVE_DATA
-    value: true
-dockerfile_path: Dockerfile
+    value: "false"

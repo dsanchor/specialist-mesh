@@ -1,7 +1,8 @@
-agent-framework[azure]
-agent-framework-foundry
-agent-framework-foundry-hosting
-agent-framework-orchestrations
-azure-identity
-python-dotenv
-pydantic
+# Compatibility set for pip users. Use `uv sync --frozen` for reproducible installs.
+agent-framework-foundry==2.1.0
+agent-framework-foundry-hosting-responses==1.0.0rc1
+azure-identity==1.27.1
+httpx2>=2.0.0,<3
+pydantic==2.14.4
+python-dotenv==1.2.4
+typesafe-sdk==0.7.6

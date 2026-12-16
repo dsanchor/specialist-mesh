@@ -1,0 +1,96 @@
+from __future__ import annotations
+
+import importlib.util
+import sys
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def load_service(module_name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(module_name, path)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[module_name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture
+def billing_client(monkeypatch):
+    monkeypatch.setenv("TOOL_API_KEY", "test-tool-key")
+    module = load_service("billing_tools_test", ROOT / "billing-tools/main.py")
+    with TestClient(module.app) as client:
+        yield client
+
+
+@pytest.fixture
+def iam_client(monkeypatch):
+    monkeypatch.setenv("TOOL_API_KEY", "test-tool-key")
+    module = load_service("iam_tools_test", ROOT / "iam-tools/main.py")
+    with TestClient(module.app) as client:
+        yield client
+
+
+def test_health_is_public_but_business_endpoints_require_api_key(billing_client):
+    assert billing_client.get("/health").status_code == 200
+    assert billing_client.get("/invoices/inv_001").status_code == 401
+
+
+def test_billing_uses_real_http_errors_and_preserves_ids(billing_client):
+    response = billing_client.get(
+        "/invoices/inv_001",
+        headers={"X-Tool-Key": "test-tool-key"},
+    )
+    assert response.status_code == 200
+    assert response.json()["customer_id"] == "cust_acme"
+
+    missing = billing_client.get(
+        "/invoices/inv_missing",
+        headers={"X-Tool-Key": "test-tool-key"},
+    )
+    assert missing.status_code == 404
+
+
+def test_canceling_non_open_invoice_is_a_conflict(billing_client):
+    response = billing_client.post(
+        "/invoices/inv_001/cancel",
+        headers={"X-Tool-Key": "test-tool-key"},
+        json={"reason": "demo"},
+    )
+    assert response.status_code == 200
+    assert response.json()["status"] == "canceled"
+
+    conflict = billing_client.post(
+        "/invoices/inv_001/cancel",
+        headers={"X-Tool-Key": "test-tool-key"},
+        json={"reason": "again"},
+    )
+    assert conflict.status_code == 409
+
+
+def test_iam_profile_never_exposes_password_fields(iam_client):
+    response = iam_client.get(
+        "/users/user_jdoe",
+        headers={"X-Tool-Key": "test-tool-key"},
+    )
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["user_id"] == "user_jdoe"
+    assert "password" not in payload
+    assert "password_hash" not in payload
+
+
+def test_password_reset_returns_status_without_secret(iam_client):
+    response = iam_client.post(
+        "/users/user_jdoe/reset-password",
+        headers={"X-Tool-Key": "test-tool-key"},
+    )
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["status"] == "reset_initiated"
+    assert payload["delivery"] == "out_of_band_demo"
+    assert "temporary_password" not in payload

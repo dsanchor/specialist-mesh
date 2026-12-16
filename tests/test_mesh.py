@@ -1,0 +1,183 @@
+from agent_framework import AgentResponse, AgentResponseUpdate, Message, ResponseStream
+
+from agents.decision import RoutingPolicy
+from agents.mesh import SpecialistMeshAgent
+from agents.models import RoutingDecision
+
+
+class FakeRouter:
+    def __init__(self, decision: RoutingDecision) -> None:
+        self.decision = decision
+        self.closed = False
+
+    async def decide(self, state):
+        return self.decision
+
+    async def close(self) -> None:
+        self.closed = True
+
+
+class FakeAgent:
+    def __init__(self, name: str) -> None:
+        self.name = name
+        self.messages = []
+        self.opened = False
+        self.closed = False
+
+    async def open(self):
+        self.opened = True
+        return self
+
+    async def close(self):
+        self.closed = True
+
+    def run(self, messages=None, **kwargs):
+        self.messages.extend(messages or [])
+
+        async def respond():
+            return AgentResponse(
+                messages=[
+                    Message(
+                        "assistant",
+                        [f"{self.name} handled the request"],
+                        author_name=self.name,
+                    )
+                ]
+            )
+
+        if kwargs.get("stream"):
+            final = AgentResponse(
+                messages=[
+                    Message(
+                        "assistant",
+                        [f"{self.name} handled the request"],
+                        author_name=self.name,
+                    )
+                ]
+            )
+
+            async def updates():
+                update_message = Message(
+                    "assistant",
+                    [f"{self.name} handled the request"],
+                    author_name=self.name,
+                )
+                yield AgentResponseUpdate(
+                    role="assistant",
+                    contents=update_message.contents,
+                    author_name=self.name,
+                )
+
+            return ResponseStream(updates(), finalizer=lambda _: final)
+        return respond()
+
+
+def routing_decision(
+    *,
+    participant: str = "billing_specialist",
+    mutation: float = 0.0,
+) -> RoutingDecision:
+    return RoutingDecision(
+        requested_participant=participant,
+        participant="orchestrator",
+        confidence=0.95,
+        top_probability=0.95,
+        margin=0.85,
+        probabilities={participant: 0.95, "cannot_tell": 0.01},
+        needs_clarification=0.01,
+        changes_external_state=mutation,
+    )
+
+
+async def test_mesh_calls_only_selected_specialist_with_handoff():
+    orchestrator = FakeAgent("orchestrator")
+    billing = FakeAgent("billing_specialist")
+    specialists = {
+        "billing_specialist": billing,
+        "iam_specialist": FakeAgent("iam_specialist"),
+        "ticket_specialist": FakeAgent("ticket_specialist"),
+        "knowledge_specialist": FakeAgent("knowledge_specialist"),
+    }
+    mesh = SpecialistMeshAgent(
+        router=FakeRouter(routing_decision()),
+        policy=RoutingPolicy(),
+        orchestrator=orchestrator,
+        specialists=specialists,
+    )
+
+    response = await mesh.run("Show inv_001 for cust_acme.")
+
+    assert response.text == "billing_specialist handled the request"
+    assert len(billing.messages) == 1
+    assert billing.messages[0].role == "user"
+    assert "cust_acme" in billing.messages[0].text
+    assert not orchestrator.messages
+    await mesh.close()
+
+
+async def test_mesh_blocks_mutation_before_specialist_call():
+    orchestrator = FakeAgent("orchestrator")
+    billing = FakeAgent("billing_specialist")
+    specialists = {
+        "billing_specialist": billing,
+        "iam_specialist": FakeAgent("iam_specialist"),
+        "ticket_specialist": FakeAgent("ticket_specialist"),
+        "knowledge_specialist": FakeAgent("knowledge_specialist"),
+    }
+    mesh = SpecialistMeshAgent(
+        router=FakeRouter(routing_decision(mutation=0.99)),
+        policy=RoutingPolicy(allow_mutating_operations=False),
+        orchestrator=orchestrator,
+        specialists=specialists,
+    )
+
+    await mesh.run("Cancel invoice inv_001.")
+
+    assert not billing.messages
+    assert orchestrator.messages[-1].role == "system"
+    assert "no external change was performed" in orchestrator.messages[-1].text
+    await mesh.close()
+
+
+async def test_mesh_preserves_streaming_from_selected_specialist():
+    orchestrator = FakeAgent("orchestrator")
+    billing = FakeAgent("billing_specialist")
+    mesh = SpecialistMeshAgent(
+        router=FakeRouter(routing_decision()),
+        policy=RoutingPolicy(),
+        orchestrator=orchestrator,
+        specialists={
+            "billing_specialist": billing,
+            "iam_specialist": FakeAgent("iam_specialist"),
+            "ticket_specialist": FakeAgent("ticket_specialist"),
+            "knowledge_specialist": FakeAgent("knowledge_specialist"),
+        },
+    )
+
+    stream = mesh.run("Get inv_001.", stream=True)
+    updates = [update async for update in stream]
+    final = await stream.get_final_response()
+
+    assert updates[0].text == "billing_specialist handled the request"
+    assert final.text == "billing_specialist handled the request"
+    await mesh.close()
+
+
+async def test_mesh_allows_orchestrator_to_answer_general_request_directly():
+    orchestrator = FakeAgent("orchestrator")
+    mesh = SpecialistMeshAgent(
+        router=FakeRouter(routing_decision(participant="orchestrator")),
+        policy=RoutingPolicy(),
+        orchestrator=orchestrator,
+        specialists={
+            "billing_specialist": FakeAgent("billing_specialist"),
+            "iam_specialist": FakeAgent("iam_specialist"),
+            "ticket_specialist": FakeAgent("ticket_specialist"),
+            "knowledge_specialist": FakeAgent("knowledge_specialist"),
+        },
+    )
+
+    await mesh.run("What can Specialist Mesh do?")
+
+    assert "Answer the general or capability request directly" in orchestrator.messages[-1].text
+    await mesh.close()

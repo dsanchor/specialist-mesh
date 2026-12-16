@@ -1,607 +1,687 @@
 openapi: 3.1.0
 info:
   title: Billing Tools REST Service
-  version: 1.0.0
-  description: REST API that exposes the same billing operations and JSON payloads as the Billing agent tools.
-servers:
-  - url: http://localhost:8091
-    description: Local development server
-tags:
-  - name: Health
-  - name: Invoices
-  - name: Customers
-  - name: Payments
-  - name: Statements
-  - name: History
+  description: Synthetic billing operations exposed to Foundry through an OpenAPI
+    toolbox.
+  version: 2.0.0
 paths:
   /health:
     get:
       tags:
-        - Health
-      summary: Check service health
+      - Health
+      summary: Health
       operationId: healthCheck
       responses:
-        "200":
-          description: Service health status.
+        '200':
+          description: Successful Response
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/HealthResponse"
-              examples:
-                ok:
-                  value:
-                    status: ok
-  /openapi.yaml:
-    get:
-      tags:
-        - Health
-      summary: Get the OpenAPI document
-      operationId: getOpenApiDocument
-      responses:
-        "200":
-          description: OpenAPI document in YAML format.
-          content:
-            application/yaml:
-              schema:
-                type: string
+                additionalProperties:
+                  type: string
+                type: object
+                title: Response Healthcheck
   /invoices:
     post:
       tags:
-        - Invoices
-      summary: Create a new invoice for a customer
+      - Invoices
+      summary: Create Invoice
       operationId: createInvoice
       requestBody:
-        required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/CreateInvoiceRequest"
-            examples:
-              createInvoice:
-                value:
-                  customer_id: cust_acme
-                  amount: 99.95
-                  currency: USD
-                  due_date: "2026-08-15"
-                  description: Support package
+              $ref: '#/components/schemas/CreateInvoiceRequest'
+        required: true
       responses:
-        "200":
-          description: Created invoice record.
+        '201':
+          description: Successful Response
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/InvoiceRecord"
+                $ref: '#/components/schemas/InvoiceRecord'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+      security:
+      - APIKeyHeader: []
   /invoices/{invoice_id}:
     get:
       tags:
-        - Invoices
-      summary: Get invoice details by invoice ID
+      - Invoices
+      summary: Get Invoice
       operationId: getInvoice
+      security:
+      - APIKeyHeader: []
       parameters:
-        - $ref: "#/components/parameters/InvoiceId"
+      - name: invoice_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Invoice Id
       responses:
-        "200":
-          description: Invoice details, or an error payload if the invoice is not found.
+        '200':
+          description: Successful Response
           content:
             application/json:
               schema:
-                oneOf:
-                  - $ref: "#/components/schemas/InvoiceRecord"
-                  - $ref: "#/components/schemas/ErrorResponse"
-              examples:
-                found:
-                  value:
-                    invoice_id: inv_001
-                    customer_id: cust_acme
-                    amount: 1500.0
-                    currency: USD
-                    due_date: "2026-07-15"
-                    description: Cloud hosting - June 2026
-                    status: open
-                    created_at: "2026-06-25T06:26:25.565180+00:00"
-                    canceled_at: null
-                notFound:
-                  value:
-                    error: Invoice inv_missing not found
-  /invoices/{invoice_id}/cancel:
-    post:
-      tags:
-        - Invoices
-      summary: Cancel an open invoice
-      operationId: cancelInvoice
-      parameters:
-        - $ref: "#/components/parameters/InvoiceId"
-      requestBody:
-        required: false
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/CancelInvoiceRequest"
-            examples:
-              cancelInvoice:
-                value:
-                  reason: Canceled by request
-      responses:
-        "200":
-          description: Canceled invoice record, existing canceled invoice record, or an error payload if the invoice is not found.
+                $ref: '#/components/schemas/InvoiceRecord'
+        '422':
+          description: Validation Error
           content:
             application/json:
               schema:
-                oneOf:
-                  - $ref: "#/components/schemas/InvoiceRecord"
-                  - $ref: "#/components/schemas/ErrorResponse"
+                $ref: '#/components/schemas/HTTPValidationError'
   /customers/{customer_id}/invoices:
     get:
       tags:
-        - Invoices
-        - Customers
-      summary: List invoices for a customer
+      - Invoices
+      summary: List Invoices
       operationId: listInvoices
+      security:
+      - APIKeyHeader: []
       parameters:
-        - $ref: "#/components/parameters/CustomerId"
-        - name: status
-          in: query
-          required: false
-          schema:
-            type: string
-          example: open
+      - name: customer_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Customer Id
+      - name: status
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Status
       responses:
-        "200":
-          description: Invoice list for the customer.
+        '200':
+          description: Successful Response
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ListInvoicesResponse"
+                $ref: '#/components/schemas/InvoiceListResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /invoices/{invoice_id}/cancel:
+    post:
+      tags:
+      - Invoices
+      summary: Cancel Invoice
+      operationId: cancelInvoice
+      security:
+      - APIKeyHeader: []
+      parameters:
+      - name: invoice_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Invoice Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CancelInvoiceRequest'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvoiceRecord'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /customers/{customer_id}/billing-address:
     put:
       tags:
-        - Customers
-      summary: Update a customer's billing address
+      - Customers
+      summary: Update Billing Address
       operationId: updateBillingAddress
+      security:
+      - APIKeyHeader: []
       parameters:
-        - $ref: "#/components/parameters/CustomerId"
+      - name: customer_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Customer Id
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/UpdateBillingAddressRequest"
-            examples:
-              updateAddress:
-                value:
-                  billing_address: 1 Market Street, San Francisco, CA 94105
+              $ref: '#/components/schemas/UpdateBillingAddressRequest'
       responses:
-        "200":
-          description: Updated billing address.
+        '200':
+          description: Successful Response
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/UpdateBillingAddressResponse"
+                type: object
+                additionalProperties:
+                  type: string
+                title: Response Updatebillingaddress
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /customers/{customer_id}/balance:
     get:
       tags:
-        - Customers
-      summary: Get account balance for a customer
+      - Customers
+      summary: Get Account Balance
       operationId: getAccountBalance
+      security:
+      - APIKeyHeader: []
       parameters:
-        - $ref: "#/components/parameters/CustomerId"
+      - name: customer_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Customer Id
       responses:
-        "200":
-          description: Account balance for the customer.
+        '200':
+          description: Successful Response
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/AccountBalanceResponse"
+                $ref: '#/components/schemas/BalanceResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /customers/{customer_id}/payments:
     post:
       tags:
-        - Payments
-        - Customers
-      summary: Apply a payment to an account
+      - Payments
+      summary: Apply Payment
       operationId: applyPayment
+      security:
+      - APIKeyHeader: []
       parameters:
-        - $ref: "#/components/parameters/CustomerId"
+      - name: customer_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Customer Id
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/ApplyPaymentRequest"
-            examples:
-              applyPayment:
-                value:
-                  amount: 100.0
-                  payment_reference: pay_123
+              $ref: '#/components/schemas/ApplyPaymentRequest'
       responses:
-        "200":
-          description: Applied payment result.
+        '200':
+          description: Successful Response
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ApplyPaymentResponse"
+                type: object
+                additionalProperties:
+                  anyOf:
+                  - type: string
+                  - type: number
+                title: Response Applypayment
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /customers/{customer_id}/statement:
     post:
       tags:
-        - Statements
-        - Customers
-      summary: Generate a simulated account statement
+      - Statements
+      summary: Generate Statement
       operationId: generateStatement
+      security:
+      - APIKeyHeader: []
       parameters:
-        - $ref: "#/components/parameters/CustomerId"
+      - name: customer_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Customer Id
       requestBody:
-        required: false
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/GenerateStatementRequest"
-            examples:
-              generateStatement:
-                value:
-                  period_start: "2026-06-01"
-                  period_end: "2026-06-30"
+              anyOf:
+              - $ref: '#/components/schemas/GenerateStatementRequest'
+              - type: 'null'
+              title: Request
       responses:
-        "200":
-          description: Generated statement.
+        '200':
+          description: Successful Response
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/StatementResponse"
+                $ref: '#/components/schemas/StatementResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /customers/{customer_id}/payment-method:
     put:
       tags:
-        - Payments
-        - Customers
-      summary: Update a customer's payment method
+      - Payments
+      summary: Update Payment Method
       operationId: updatePaymentMethod
+      security:
+      - APIKeyHeader: []
       parameters:
-        - $ref: "#/components/parameters/CustomerId"
+      - name: customer_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Customer Id
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/UpdatePaymentMethodRequest"
-            examples:
-              updatePaymentMethod:
-                value:
-                  payment_method_token: tok_visa_9999
-                  payment_method_type: card
+              $ref: '#/components/schemas/UpdatePaymentMethodRequest'
       responses:
-        "200":
-          description: Updated payment method.
+        '200':
+          description: Successful Response
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/UpdatePaymentMethodResponse"
+                $ref: '#/components/schemas/PaymentMethodUpdateResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /customers/{customer_id}/billing-history:
     get:
       tags:
-        - History
-        - Customers
-      summary: Get recent billing history for a customer
+      - History
+      summary: Get Billing History
       operationId: getBillingHistory
+      security:
+      - APIKeyHeader: []
       parameters:
-        - $ref: "#/components/parameters/CustomerId"
-        - name: limit
-          in: query
-          required: false
-          schema:
-            type: integer
-            default: 20
-          example: 10
+      - name: customer_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Customer Id
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          default: 20
+          title: Limit
       responses:
-        "200":
-          description: Recent billing history events.
+        '200':
+          description: Successful Response
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/BillingHistoryResponse"
+                $ref: '#/components/schemas/BillingHistoryResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
 components:
-  parameters:
-    CustomerId:
-      name: customer_id
-      in: path
-      required: true
-      schema:
-        type: string
-      example: cust_acme
-    InvoiceId:
-      name: invoice_id
-      in: path
-      required: true
-      schema:
-        type: string
-      example: inv_001
   schemas:
-    HealthResponse:
-      type: object
-      required:
-        - status
+    ApplyPaymentRequest:
       properties:
-        status:
-          type: string
-          example: ok
-    ErrorResponse:
-      type: object
-      required:
-        - error
-      properties:
-        error:
-          type: string
-    InvoiceRecord:
-      type: object
-      required:
-        - invoice_id
-        - customer_id
-        - amount
-        - currency
-        - due_date
-        - description
-        - status
-        - created_at
-        - canceled_at
-      properties:
-        invoice_id:
-          type: string
-        customer_id:
-          type: string
         amount:
           type: number
-          format: double
-        currency:
+          exclusiveMinimum: 0.0
+          title: Amount
+        payment_reference:
           type: string
-          default: USD
-        due_date:
-          type:
-            - string
-            - "null"
-          format: date
-        description:
-          type: string
-        status:
-          type: string
-          enum:
-            - open
-            - paid
-            - canceled
-        created_at:
-          type: string
-          format: date-time
-        canceled_at:
-          type:
-            - string
-            - "null"
-          format: date-time
-    BillingEvent:
+          maxLength: 200
+          minLength: 1
+          title: Payment Reference
       type: object
       required:
-        - event_type
-        - message
-        - occurred_at
-        - metadata
+      - amount
+      - payment_reference
+      title: ApplyPaymentRequest
+    BalanceResponse:
+      properties:
+        customer_id:
+          type: string
+          title: Customer Id
+        balance:
+          type: number
+          title: Balance
+        currency:
+          type: string
+          title: Currency
+          default: USD
+        retrieved_at:
+          type: string
+          title: Retrieved At
+      type: object
+      required:
+      - customer_id
+      - balance
+      title: BalanceResponse
+    BillingEvent:
       properties:
         event_type:
           type: string
+          title: Event Type
         message:
           type: string
+          title: Message
         occurred_at:
           type: string
-          format: date-time
+          title: Occurred At
         metadata:
+          additionalProperties:
+            anyOf:
+            - type: string
+            - type: number
           type: object
-          additionalProperties: true
-    PaymentMethod:
+          title: Metadata
       type: object
       required:
-        - payment_method_type
-        - payment_method_token
-        - updated_at
-      properties:
-        payment_method_type:
-          type: string
-        payment_method_token:
-          type: string
-        updated_at:
-          type: string
-          format: date-time
-    CreateInvoiceRequest:
-      type: object
-      required:
-        - customer_id
-        - amount
+      - event_type
+      - message
+      title: BillingEvent
+    BillingHistoryResponse:
       properties:
         customer_id:
           type: string
-        amount:
-          type: number
-          format: double
-        currency:
-          type: string
-          default: USD
-        due_date:
-          type:
-            - string
-            - "null"
-          format: date
-        description:
-          type: string
-          default: ""
-    CancelInvoiceRequest:
+          title: Customer Id
+        event_count:
+          type: integer
+          title: Event Count
+        events:
+          items:
+            $ref: '#/components/schemas/BillingEvent'
+          type: array
+          title: Events
       type: object
+      required:
+      - customer_id
+      - event_count
+      - events
+      title: BillingHistoryResponse
+    CancelInvoiceRequest:
       properties:
         reason:
           type: string
+          maxLength: 500
+          minLength: 1
+          title: Reason
           default: Canceled by request
-    ListInvoicesResponse:
       type: object
-      required:
-        - customer_id
-        - invoice_count
-        - invoices
+      title: CancelInvoiceRequest
+    CreateInvoiceRequest:
       properties:
         customer_id:
           type: string
-        invoice_count:
-          type: integer
-        invoices:
-          type: array
-          items:
-            $ref: "#/components/schemas/InvoiceRecord"
-    UpdateBillingAddressRequest:
-      type: object
-      required:
-        - billing_address
-      properties:
-        billing_address:
-          type: string
-    UpdateBillingAddressResponse:
-      type: object
-      required:
-        - customer_id
-        - billing_address
-        - updated_at
-      properties:
-        customer_id:
-          type: string
-        billing_address:
-          type: string
-        updated_at:
-          type: string
-          format: date-time
-    AccountBalanceResponse:
-      type: object
-      required:
-        - customer_id
-        - balance
-        - currency
-        - retrieved_at
-      properties:
-        customer_id:
-          type: string
-        balance:
-          type: number
-          format: double
-        currency:
-          type: string
-          example: USD
-        retrieved_at:
-          type: string
-          format: date-time
-    ApplyPaymentRequest:
-      type: object
-      required:
-        - amount
-        - payment_reference
-      properties:
+          minLength: 1
+          title: Customer Id
         amount:
           type: number
-          format: double
-        payment_reference:
+          exclusiveMinimum: 0.0
+          title: Amount
+        currency:
           type: string
-    ApplyPaymentResponse:
+          maxLength: 3
+          minLength: 3
+          title: Currency
+          default: USD
+        due_date:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Due Date
+        description:
+          type: string
+          title: Description
+          default: ''
       type: object
       required:
-        - customer_id
-        - amount_applied
-        - payment_reference
-        - remaining_balance
-        - processed_at
-      properties:
-        customer_id:
-          type: string
-        amount_applied:
-          type: number
-          format: double
-        payment_reference:
-          type: string
-        remaining_balance:
-          type: number
-          format: double
-        processed_at:
-          type: string
-          format: date-time
+      - customer_id
+      - amount
+      title: CreateInvoiceRequest
     GenerateStatementRequest:
-      type: object
       properties:
         period_start:
-          type:
-            - string
-            - "null"
-          format: date
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Period Start
         period_end:
-          type:
-            - string
-            - "null"
-          format: date
-    StatementResponse:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Period End
       type: object
-      required:
-        - customer_id
-        - period_start
-        - period_end
-        - balance
-        - invoices
-        - activity
-        - generated_at
+      title: GenerateStatementRequest
+    HTTPValidationError:
+      properties:
+        detail:
+          items:
+            $ref: '#/components/schemas/ValidationError'
+          type: array
+          title: Detail
+      type: object
+      title: HTTPValidationError
+    InvoiceListResponse:
       properties:
         customer_id:
           type: string
+          title: Customer Id
+        invoice_count:
+          type: integer
+          title: Invoice Count
+        invoices:
+          items:
+            $ref: '#/components/schemas/InvoiceRecord'
+          type: array
+          title: Invoices
+      type: object
+      required:
+      - customer_id
+      - invoice_count
+      - invoices
+      title: InvoiceListResponse
+    InvoiceRecord:
+      properties:
+        invoice_id:
+          type: string
+          title: Invoice Id
+        customer_id:
+          type: string
+          title: Customer Id
+        amount:
+          type: number
+          title: Amount
+        currency:
+          type: string
+          title: Currency
+          default: USD
+        due_date:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Due Date
+        description:
+          type: string
+          title: Description
+          default: ''
+        status:
+          type: string
+          enum:
+          - open
+          - paid
+          - canceled
+          title: Status
+          default: open
+        created_at:
+          type: string
+          title: Created At
+        canceled_at:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Canceled At
+      type: object
+      required:
+      - invoice_id
+      - customer_id
+      - amount
+      title: InvoiceRecord
+    PaymentMethodUpdateResponse:
+      properties:
+        customer_id:
+          type: string
+          title: Customer Id
+        payment_method_type:
+          type: string
+          title: Payment Method Type
+        payment_method_last_four:
+          type: string
+          title: Payment Method Last Four
+        updated_at:
+          type: string
+          title: Updated At
+      type: object
+      required:
+      - customer_id
+      - payment_method_type
+      - payment_method_last_four
+      - updated_at
+      title: PaymentMethodUpdateResponse
+    StatementResponse:
+      properties:
+        customer_id:
+          type: string
+          title: Customer Id
         period_start:
-          type:
-            - string
-            - "null"
-          format: date
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Period Start
         period_end:
-          type:
-            - string
-            - "null"
-          format: date
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Period End
         balance:
           type: number
-          format: double
+          title: Balance
         invoices:
-          type: array
           items:
-            $ref: "#/components/schemas/InvoiceRecord"
+            $ref: '#/components/schemas/InvoiceRecord'
+          type: array
+          title: Invoices
         activity:
-          type: array
           items:
-            $ref: "#/components/schemas/BillingEvent"
+            $ref: '#/components/schemas/BillingEvent'
+          type: array
+          title: Activity
         generated_at:
           type: string
-          format: date-time
-    UpdatePaymentMethodRequest:
+          title: Generated At
       type: object
       required:
-        - payment_method_token
+      - customer_id
+      - period_start
+      - period_end
+      - balance
+      - invoices
+      - activity
+      title: StatementResponse
+    UpdateBillingAddressRequest:
+      properties:
+        billing_address:
+          type: string
+          maxLength: 1000
+          minLength: 1
+          title: Billing Address
+      type: object
+      required:
+      - billing_address
+      title: UpdateBillingAddressRequest
+    UpdatePaymentMethodRequest:
       properties:
         payment_method_token:
           type: string
+          maxLength: 500
+          minLength: 4
+          title: Payment Method Token
         payment_method_type:
           type: string
+          maxLength: 50
+          minLength: 1
+          title: Payment Method Type
           default: card
-    UpdatePaymentMethodResponse:
       type: object
       required:
-        - customer_id
-        - payment_method
+      - payment_method_token
+      title: UpdatePaymentMethodRequest
+    ValidationError:
       properties:
-        customer_id:
-          type: string
-        payment_method:
-          $ref: "#/components/schemas/PaymentMethod"
-    BillingHistoryResponse:
-      type: object
-      required:
-        - customer_id
-        - event_count
-        - events
-      properties:
-        customer_id:
-          type: string
-        event_count:
-          type: integer
-        events:
-          type: array
+        loc:
           items:
-            $ref: "#/components/schemas/BillingEvent"
+            anyOf:
+            - type: string
+            - type: integer
+          type: array
+          title: Location
+        msg:
+          type: string
+          title: Message
+        type:
+          type: string
+          title: Error Type
+        input:
+          title: Input
+        ctx:
+          type: object
+          title: Context
+      type: object
+      required:
+      - loc
+      - msg
+      - type
+      title: ValidationError
+  securitySchemes:
+    APIKeyHeader:
+      type: apiKey
+      in: header
+      name: X-Tool-Key
+servers:
+- url: http://localhost:8091

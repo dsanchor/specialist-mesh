@@ -1,547 +1,491 @@
 openapi: 3.1.0
 info:
   title: IAM Tools REST Service
-  version: 1.0.0
-  description: REST API that exposes the same IAM operations and JSON payloads as the IAM agent tools.
-servers:
-  - url: http://localhost:8090
-    description: Local development server
-tags:
-  - name: Health
-  - name: Users
-  - name: Passwords
-  - name: Roles
-  - name: Permissions
+  description: Synthetic IAM operations exposed to Foundry through an OpenAPI toolbox.
+  version: 2.0.0
 paths:
   /health:
     get:
       tags:
-        - Health
-      summary: Check service health
+      - Health
+      summary: Health
       operationId: healthCheck
       responses:
-        "200":
-          description: Service health status.
+        '200':
+          description: Successful Response
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/HealthResponse"
-              examples:
-                ok:
-                  value:
-                    status: ok
-  /users:
-    post:
-      tags:
-        - Users
-      summary: Create a new user account
-      operationId: createUser
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/CreateUserRequest"
-            examples:
-              newUser:
-                value:
-                  user_id: user_new
-                  email: new@example.com
-                  display_name: New User
-      responses:
-        "200":
-          description: Created user record, or an error payload if the user already exists.
-          content:
-            application/json:
-              schema:
-                oneOf:
-                  - $ref: "#/components/schemas/UserRecord"
-                  - $ref: "#/components/schemas/ErrorResponse"
-              examples:
-                created:
-                  value:
-                    user_id: user_new
-                    email: new@example.com
-                    display_name: New User
-                    status: active
-                    password: ChangeMe123!
-                    created_at: "2026-06-25T06:26:55.074476+00:00"
-                alreadyExists:
-                  value:
-                    error: User user_new already exists
+                additionalProperties:
+                  type: string
+                type: object
+                title: Response Healthcheck
   /users/{user_id}:
     get:
       tags:
-        - Users
-      summary: Get user profile details by user ID
+      - Users
+      summary: Get User
       operationId: getUser
+      security:
+      - APIKeyHeader: []
       parameters:
-        - $ref: "#/components/parameters/UserId"
+      - name: user_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: User Id
       responses:
-        "200":
-          description: User profile details, or an error payload if the user is not found.
+        '200':
+          description: Successful Response
           content:
             application/json:
               schema:
-                oneOf:
-                  - $ref: "#/components/schemas/UserDetailsResponse"
-                  - $ref: "#/components/schemas/ErrorResponse"
-              examples:
-                found:
-                  value:
-                    user_id: user_jdoe
-                    email: john.doe@acme.com
-                    display_name: John Doe
-                    status: active
-                    roles:
-                      - admin
-                      - billing-admin
-                    created_at: "2026-06-25T06:26:25.565180+00:00"
-                notFound:
-                  value:
-                    error: User user_missing not found
+                $ref: '#/components/schemas/UserDetailsResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /users/{user_id}/permissions:
     get:
       tags:
-        - Permissions
-      summary: Get effective permissions for a user
+      - Permissions
+      summary: Get User Permissions
       operationId: getUserPermissions
+      security:
+      - APIKeyHeader: []
       parameters:
-        - $ref: "#/components/parameters/UserId"
+      - name: user_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: User Id
       responses:
-        "200":
-          description: Effective roles and permissions, or an error payload if the user is not found.
+        '200':
+          description: Successful Response
           content:
             application/json:
               schema:
-                oneOf:
-                  - $ref: "#/components/schemas/UserPermissionsResponse"
-                  - $ref: "#/components/schemas/ErrorResponse"
-              examples:
-                permissions:
-                  value:
-                    user_id: user_jdoe
-                    roles:
-                      - admin
-                      - billing-admin
-                    permissions:
-                      - billing:read
-                      - billing:refund
-                      - billing:write
-                      - roles:assign
-                      - roles:revoke
-                      - users:create
-                      - users:disable
-                    retrieved_at: "2026-06-25T06:26:30.215536+00:00"
-                notFound:
-                  value:
-                    error: User user_missing not found
+                $ref: '#/components/schemas/UserPermissionsResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /users:
+    post:
+      tags:
+      - Users
+      summary: Create User
+      operationId: createUser
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateUserRequest'
+        required: true
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserDetailsResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+      security:
+      - APIKeyHeader: []
   /users/{user_id}/reset-password:
     post:
       tags:
-        - Passwords
-      summary: Reset a user's password and issue a temporary password
+      - Passwords
+      summary: Reset Password
       operationId: resetPassword
+      security:
+      - APIKeyHeader: []
       parameters:
-        - $ref: "#/components/parameters/UserId"
+      - name: user_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: User Id
       responses:
-        "200":
-          description: Temporary password details, or an error payload if the user is not found.
+        '200':
+          description: Successful Response
           content:
             application/json:
               schema:
-                oneOf:
-                  - $ref: "#/components/schemas/ResetPasswordResponse"
-                  - $ref: "#/components/schemas/ErrorResponse"
-              examples:
-                reset:
-                  value:
-                    user_id: user_jdoe
-                    temporary_password: TempPass123!
-                    reset_at: "2026-06-25T06:26:55.129433+00:00"
-                notFound:
-                  value:
-                    error: User user_missing not found
+                $ref: '#/components/schemas/ResetPasswordResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /users/{user_id}/change-password:
     post:
       tags:
-        - Passwords
-      summary: Change a user's password when the old password matches
+      - Passwords
+      summary: Change Password
       operationId: changePassword
+      security:
+      - APIKeyHeader: []
       parameters:
-        - $ref: "#/components/parameters/UserId"
+      - name: user_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: User Id
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/ChangePasswordRequest"
-            examples:
-              changePassword:
-                value:
-                  old_password: ChangeMe123!
-                  new_password: NewPass123!
+              $ref: '#/components/schemas/ChangePasswordRequest'
       responses:
-        "200":
-          description: Password change status, or an error payload if validation fails.
+        '200':
+          description: Successful Response
           content:
             application/json:
               schema:
-                oneOf:
-                  - $ref: "#/components/schemas/ChangePasswordResponse"
-                  - $ref: "#/components/schemas/ErrorResponse"
-              examples:
-                changed:
-                  value:
-                    user_id: user_jdoe
-                    changed_at: "2026-06-25T06:26:55.086066+00:00"
-                    status: password_updated
-                oldPasswordMismatch:
-                  value:
-                    error: Old password does not match for user user_jdoe
+                type: object
+                additionalProperties:
+                  type: string
+                title: Response Changepassword
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /users/{user_id}/disable:
     post:
       tags:
-        - Users
-      summary: Disable a user account
+      - Users
+      summary: Disable User
       operationId: disableUser
+      security:
+      - APIKeyHeader: []
       parameters:
-        - $ref: "#/components/parameters/UserId"
+      - name: user_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: User Id
       requestBody:
-        required: false
+        required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/DisableUserRequest"
-            examples:
-              disable:
-                value:
-                  reason: Disabled by administrator
+              $ref: '#/components/schemas/DisableUserRequest'
       responses:
-        "200":
-          description: Disabled user status, or an error payload if the user is not found.
+        '200':
+          description: Successful Response
           content:
             application/json:
               schema:
-                oneOf:
-                  - $ref: "#/components/schemas/DisableUserResponse"
-                  - $ref: "#/components/schemas/ErrorResponse"
-              examples:
-                disabled:
-                  value:
-                    user_id: user_dprince
-                    status: disabled
-                    reason: Disabled by administrator
-                    updated_at: "2026-06-25T06:26:55.101211+00:00"
-                notFound:
-                  value:
-                    error: User user_missing not found
+                type: object
+                additionalProperties:
+                  type: string
+                title: Response Disableuser
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /users/{user_id}/enable:
     post:
       tags:
-        - Users
-      summary: Enable a disabled user account
+      - Users
+      summary: Enable User
       operationId: enableUser
+      security:
+      - APIKeyHeader: []
       parameters:
-        - $ref: "#/components/parameters/UserId"
+      - name: user_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: User Id
       responses:
-        "200":
-          description: Enabled user status, or an error payload if the user is not found.
+        '200':
+          description: Successful Response
           content:
             application/json:
               schema:
-                oneOf:
-                  - $ref: "#/components/schemas/EnableUserResponse"
-                  - $ref: "#/components/schemas/ErrorResponse"
-              examples:
-                enabled:
-                  value:
-                    user_id: user_dprince
-                    status: active
-                    updated_at: "2026-06-25T06:26:55.115281+00:00"
-                notFound:
-                  value:
-                    error: User user_missing not found
+                type: object
+                additionalProperties:
+                  type: string
+                title: Response Enableuser
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /users/{user_id}/roles/{role}:
     post:
       tags:
-        - Roles
-      summary: Assign a role to a user
+      - Roles
+      summary: Assign Role
       operationId: assignRole
+      security:
+      - APIKeyHeader: []
       parameters:
-        - $ref: "#/components/parameters/UserId"
-        - $ref: "#/components/parameters/Role"
+      - name: user_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: User Id
+      - name: role
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Role
       responses:
-        "200":
-          description: Updated role list, or an error payload if the user is not found.
+        '200':
+          description: Successful Response
           content:
             application/json:
               schema:
-                oneOf:
-                  - $ref: "#/components/schemas/RoleMutationResponse"
-                  - $ref: "#/components/schemas/ErrorResponse"
-              examples:
-                assigned:
-                  value:
-                    user_id: user_jdoe
-                    roles:
-                      - admin
-                      - billing-admin
-                      - support
-                    updated_at: "2026-06-25T06:26:30.229024+00:00"
-                notFound:
-                  value:
-                    error: User user_missing not found
+                type: object
+                additionalProperties:
+                  anyOf:
+                  - type: string
+                  - type: array
+                    items:
+                      type: string
+                title: Response Assignrole
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
     delete:
       tags:
-        - Roles
-      summary: Revoke a role from a user
+      - Roles
+      summary: Revoke Role
       operationId: revokeRole
+      security:
+      - APIKeyHeader: []
       parameters:
-        - $ref: "#/components/parameters/UserId"
-        - $ref: "#/components/parameters/Role"
+      - name: user_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: User Id
+      - name: role
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Role
       responses:
-        "200":
-          description: Updated role list, or an error payload if the user is not found.
+        '200':
+          description: Successful Response
           content:
             application/json:
               schema:
-                oneOf:
-                  - $ref: "#/components/schemas/RoleMutationResponse"
-                  - $ref: "#/components/schemas/ErrorResponse"
-              examples:
-                revoked:
-                  value:
-                    user_id: user_jdoe
-                    roles:
-                      - admin
-                      - billing-admin
-                    updated_at: "2026-06-25T06:26:30.239630+00:00"
-                notFound:
-                  value:
-                    error: User user_missing not found
+                type: object
+                additionalProperties:
+                  anyOf:
+                  - type: string
+                  - type: array
+                    items:
+                      type: string
+                title: Response Revokerole
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
 components:
-  parameters:
-    UserId:
-      name: user_id
-      in: path
-      required: true
-      schema:
-        type: string
-      example: user_jdoe
-    Role:
-      name: role
-      in: path
-      required: true
-      schema:
-        type: string
-        enum:
-          - admin
-          - billing-admin
-          - support
-          - reader
-      example: support
   schemas:
-    HealthResponse:
-      type: object
-      required:
-        - status
-      properties:
-        status:
-          type: string
-          example: ok
-    ErrorResponse:
-      type: object
-      required:
-        - error
-      properties:
-        error:
-          type: string
-    CreateUserRequest:
-      type: object
-      required:
-        - user_id
-        - email
-        - display_name
-      properties:
-        user_id:
-          type: string
-        email:
-          type: string
-          format: email
-        display_name:
-          type: string
     ChangePasswordRequest:
-      type: object
-      required:
-        - old_password
-        - new_password
       properties:
         old_password:
           type: string
+          minLength: 1
+          title: Old Password
         new_password:
           type: string
-    DisableUserRequest:
+          maxLength: 256
+          minLength: 12
+          title: New Password
       type: object
+      required:
+      - old_password
+      - new_password
+      title: ChangePasswordRequest
+    CreateUserRequest:
+      properties:
+        user_id:
+          type: string
+          maxLength: 100
+          minLength: 1
+          title: User Id
+        email:
+          type: string
+          maxLength: 320
+          minLength: 3
+          title: Email
+        display_name:
+          type: string
+          maxLength: 200
+          minLength: 1
+          title: Display Name
+      type: object
+      required:
+      - user_id
+      - email
+      - display_name
+      title: CreateUserRequest
+    DisableUserRequest:
       properties:
         reason:
           type: string
+          maxLength: 500
+          minLength: 1
+          title: Reason
           default: Disabled by administrator
-    UserRecord:
       type: object
-      required:
-        - user_id
-        - email
-        - display_name
-        - status
-        - password
-        - created_at
+      title: DisableUserRequest
+    HTTPValidationError:
       properties:
-        user_id:
-          type: string
-        email:
-          type: string
-          format: email
-        display_name:
-          type: string
-        status:
-          type: string
-          enum:
-            - active
-            - disabled
-        password:
-          type: string
-        created_at:
-          type: string
-          format: date-time
-    UserDetailsResponse:
+        detail:
+          items:
+            $ref: '#/components/schemas/ValidationError'
+          type: array
+          title: Detail
       type: object
-      required:
-        - user_id
-        - email
-        - display_name
-        - status
-        - roles
-        - created_at
-      properties:
-        user_id:
-          type: string
-        email:
-          type: string
-          format: email
-        display_name:
-          type: string
-        status:
-          type: string
-          enum:
-            - active
-            - disabled
-        roles:
-          type: array
-          items:
-            type: string
-        created_at:
-          type: string
-          format: date-time
-    UserPermissionsResponse:
-      type: object
-      required:
-        - user_id
-        - roles
-        - permissions
-        - retrieved_at
-      properties:
-        user_id:
-          type: string
-        roles:
-          type: array
-          items:
-            type: string
-        permissions:
-          type: array
-          items:
-            type: string
-        retrieved_at:
-          type: string
-          format: date-time
+      title: HTTPValidationError
     ResetPasswordResponse:
-      type: object
-      required:
-        - user_id
-        - temporary_password
-        - reset_at
       properties:
         user_id:
           type: string
-        temporary_password:
+          title: User Id
+        status:
           type: string
+          const: reset_initiated
+          title: Status
+        delivery:
+          type: string
+          const: out_of_band_demo
+          title: Delivery
         reset_at:
           type: string
-          format: date-time
-    ChangePasswordResponse:
+          title: Reset At
       type: object
       required:
-        - user_id
-        - changed_at
-        - status
+      - user_id
+      - status
+      - delivery
+      title: ResetPasswordResponse
+    UserDetailsResponse:
       properties:
         user_id:
           type: string
-        changed_at:
+          title: User Id
+        email:
           type: string
-          format: date-time
+          title: Email
+        display_name:
+          type: string
+          title: Display Name
         status:
           type: string
           enum:
-            - password_updated
-    DisableUserResponse:
-      type: object
-      required:
-        - user_id
-        - status
-        - reason
-        - updated_at
-      properties:
-        user_id:
+          - active
+          - disabled
+          title: Status
+          default: active
+        created_at:
           type: string
-        status:
-          type: string
-          enum:
-            - disabled
-        reason:
-          type: string
-        updated_at:
-          type: string
-          format: date-time
-    EnableUserResponse:
-      type: object
-      required:
-        - user_id
-        - status
-        - updated_at
-      properties:
-        user_id:
-          type: string
-        status:
-          type: string
-          enum:
-            - active
-        updated_at:
-          type: string
-          format: date-time
-    RoleMutationResponse:
-      type: object
-      required:
-        - user_id
-        - roles
-        - updated_at
-      properties:
-        user_id:
-          type: string
+          title: Created At
         roles:
-          type: array
           items:
             type: string
-        updated_at:
+          type: array
+          title: Roles
+      type: object
+      required:
+      - user_id
+      - email
+      - display_name
+      - roles
+      title: UserDetailsResponse
+    UserPermissionsResponse:
+      properties:
+        user_id:
           type: string
-          format: date-time
+          title: User Id
+        roles:
+          items:
+            type: string
+          type: array
+          title: Roles
+        permissions:
+          items:
+            type: string
+          type: array
+          title: Permissions
+        retrieved_at:
+          type: string
+          title: Retrieved At
+      type: object
+      required:
+      - user_id
+      - roles
+      - permissions
+      title: UserPermissionsResponse
+    ValidationError:
+      properties:
+        loc:
+          items:
+            anyOf:
+            - type: string
+            - type: integer
+          type: array
+          title: Location
+        msg:
+          type: string
+          title: Message
+        type:
+          type: string
+          title: Error Type
+        input:
+          title: Input
+        ctx:
+          type: object
+          title: Context
+      type: object
+      required:
+      - loc
+      - msg
+      - type
+      title: ValidationError
+  securitySchemes:
+    APIKeyHeader:
+      type: apiKey
+      in: header
+      name: X-Tool-Key
+servers:
+- url: http://localhost:8090

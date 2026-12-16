@@ -1,0 +1,590 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Azure/azure-dev/main/schemas/v1.0/azure.yaml.json
+
+requiredVersions:
+  azd: '>=1.39.0'
+  extensions:
+    azure.ai.agents: '>=1.2.0'
+    azure.ai.connections: '>=1.0.1'
+    azure.ai.projects: '>=1.1.1'
+    azure.ai.toolboxes: '>=1.1.0'
+
+name: specialist-mesh
+
+services:
+  ai-project:
+    host: azure.ai.project
+    deployments:
+      - name: gpt-5.4-mini
+        model:
+          format: OpenAI
+          name: gpt-5.4-mini
+          version: '2026-03-17'
+        sku:
+          name: GlobalStandard
+          capacity: 10
+      - name: microsoft-decision-1-1
+        model:
+          format: Microsoft
+          name: Microsoft-Decision-1.1
+          version: '1'
+        sku:
+          name: GlobalStandard
+          capacity: 1
+
+  billing-toolbox:
+    host: azure.ai.toolbox
+    uses:
+      - ai-project
+    description: Synthetic billing operations for the Billing specialist.
+    tools:
+      - type: openapi
+        name: billing
+        openapi:
+          name: billing
+          spec:
+            openapi: 3.0.3
+            info:
+              title: Specialist Mesh Billing API
+              version: 2.0.0
+            servers:
+              - url: ${BILLING_TOOLS_URL}
+            security:
+              - toolApiKey: []
+            components:
+              securitySchemes:
+                toolApiKey:
+                  type: apiKey
+                  in: header
+                  name: X-Tool-Key
+            paths:
+              /invoices:
+                post:
+                  operationId: createInvoice
+                  summary: Create a synthetic invoice.
+                  requestBody:
+                    required: true
+                    content:
+                      application/json:
+                        schema:
+                          type: object
+                          required: [customer_id, amount]
+                          properties:
+                            customer_id: { type: string }
+                            amount: { type: number, exclusiveMinimum: 0 }
+                            currency: { type: string, default: USD }
+                            due_date: { type: string }
+                            description: { type: string }
+                  responses:
+                    '201': { description: Invoice created. }
+              /invoices/{invoice_id}:
+                get:
+                  operationId: getInvoice
+                  summary: Get an invoice by ID.
+                  parameters:
+                    - name: invoice_id
+                      in: path
+                      required: true
+                      schema: { type: string }
+                  responses:
+                    '200': { description: Invoice details. }
+                    '404': { description: Invoice not found. }
+              /invoices/{invoice_id}/cancel:
+                post:
+                  operationId: cancelInvoice
+                  summary: Cancel an open invoice.
+                  parameters:
+                    - name: invoice_id
+                      in: path
+                      required: true
+                      schema: { type: string }
+                  requestBody:
+                    required: false
+                    content:
+                      application/json:
+                        schema:
+                          type: object
+                          properties:
+                            reason: { type: string, default: Canceled by request }
+                  responses:
+                    '200': { description: Invoice canceled. }
+                    '409': { description: Invoice is not open. }
+              /customers/{customer_id}/invoices:
+                get:
+                  operationId: listInvoices
+                  summary: List invoices for a customer.
+                  parameters:
+                    - name: customer_id
+                      in: path
+                      required: true
+                      schema: { type: string }
+                    - name: status
+                      in: query
+                      required: false
+                      schema: { type: string }
+                  responses:
+                    '200': { description: Matching invoices. }
+              /customers/{customer_id}/billing-address:
+                put:
+                  operationId: updateBillingAddress
+                  summary: Update a billing address.
+                  parameters:
+                    - name: customer_id
+                      in: path
+                      required: true
+                      schema: { type: string }
+                  requestBody:
+                    required: true
+                    content:
+                      application/json:
+                        schema:
+                          type: object
+                          required: [billing_address]
+                          properties:
+                            billing_address: { type: string }
+                  responses:
+                    '200': { description: Address updated. }
+              /customers/{customer_id}/balance:
+                get:
+                  operationId: getAccountBalance
+                  summary: Get a synthetic account balance.
+                  parameters:
+                    - name: customer_id
+                      in: path
+                      required: true
+                      schema: { type: string }
+                  responses:
+                    '200': { description: Current balance. }
+              /customers/{customer_id}/payments:
+                post:
+                  operationId: applyPayment
+                  summary: Apply a synthetic payment.
+                  parameters:
+                    - name: customer_id
+                      in: path
+                      required: true
+                      schema: { type: string }
+                  requestBody:
+                    required: true
+                    content:
+                      application/json:
+                        schema:
+                          type: object
+                          required: [amount, payment_reference]
+                          properties:
+                            amount: { type: number, exclusiveMinimum: 0 }
+                            payment_reference: { type: string }
+                  responses:
+                    '200': { description: Payment applied. }
+              /customers/{customer_id}/statement:
+                post:
+                  operationId: generateStatement
+                  summary: Generate a synthetic statement.
+                  parameters:
+                    - name: customer_id
+                      in: path
+                      required: true
+                      schema: { type: string }
+                  requestBody:
+                    required: false
+                    content:
+                      application/json:
+                        schema:
+                          type: object
+                          properties:
+                            period_start: { type: string }
+                            period_end: { type: string }
+                  responses:
+                    '200': { description: Statement generated. }
+              /customers/{customer_id}/payment-method:
+                put:
+                  operationId: updatePaymentMethod
+                  summary: Replace a synthetic payment method.
+                  parameters:
+                    - name: customer_id
+                      in: path
+                      required: true
+                      schema: { type: string }
+                  requestBody:
+                    required: true
+                    content:
+                      application/json:
+                        schema:
+                          type: object
+                          required: [payment_method_token]
+                          properties:
+                            payment_method_token: { type: string }
+                            payment_method_type: { type: string, default: card }
+                  responses:
+                    '200': { description: Payment method updated and masked. }
+              /customers/{customer_id}/billing-history:
+                get:
+                  operationId: getBillingHistory
+                  summary: Read recent billing history.
+                  parameters:
+                    - name: customer_id
+                      in: path
+                      required: true
+                      schema: { type: string }
+                    - name: limit
+                      in: query
+                      required: false
+                      schema: { type: integer, default: 20, minimum: 1, maximum: 100 }
+                  responses:
+                    '200': { description: Billing history. }
+          auth:
+            type: connection
+            connection_id: billing-api-connection
+
+  iam-toolbox:
+    host: azure.ai.toolbox
+    uses:
+      - ai-project
+    description: Synthetic IAM operations for the IAM specialist.
+    tools:
+      - type: openapi
+        name: iam
+        openapi:
+          name: iam
+          spec:
+            openapi: 3.0.3
+            info:
+              title: Specialist Mesh IAM API
+              version: 2.0.0
+            servers:
+              - url: ${IAM_TOOLS_URL}
+            security:
+              - toolApiKey: []
+            components:
+              securitySchemes:
+                toolApiKey:
+                  type: apiKey
+                  in: header
+                  name: X-Tool-Key
+            paths:
+              /users:
+                post:
+                  operationId: createUser
+                  summary: Create a synthetic user.
+                  requestBody:
+                    required: true
+                    content:
+                      application/json:
+                        schema:
+                          type: object
+                          required: [user_id, email, display_name]
+                          properties:
+                            user_id: { type: string }
+                            email: { type: string }
+                            display_name: { type: string }
+                  responses:
+                    '201': { description: User created. }
+                    '409': { description: User already exists. }
+              /users/{user_id}:
+                get:
+                  operationId: getUser
+                  summary: Get a synthetic user profile.
+                  parameters:
+                    - name: user_id
+                      in: path
+                      required: true
+                      schema: { type: string }
+                  responses:
+                    '200': { description: User profile. }
+                    '404': { description: User not found. }
+              /users/{user_id}/permissions:
+                get:
+                  operationId: getUserPermissions
+                  summary: Get effective roles and permissions.
+                  parameters:
+                    - name: user_id
+                      in: path
+                      required: true
+                      schema: { type: string }
+                  responses:
+                    '200': { description: Roles and effective permissions. }
+              /users/{user_id}/reset-password:
+                post:
+                  operationId: resetPassword
+                  summary: Start an out-of-band synthetic password reset.
+                  parameters:
+                    - name: user_id
+                      in: path
+                      required: true
+                      schema: { type: string }
+                  responses:
+                    '200': { description: Reset initiated without returning a secret. }
+              /users/{user_id}/change-password:
+                post:
+                  operationId: changePassword
+                  summary: Change a synthetic password.
+                  parameters:
+                    - name: user_id
+                      in: path
+                      required: true
+                      schema: { type: string }
+                  requestBody:
+                    required: true
+                    content:
+                      application/json:
+                        schema:
+                          type: object
+                          required: [old_password, new_password]
+                          properties:
+                            old_password: { type: string }
+                            new_password: { type: string, minLength: 12 }
+                  responses:
+                    '200': { description: Password changed without returning it. }
+                    '422': { description: Password validation failed. }
+              /users/{user_id}/disable:
+                post:
+                  operationId: disableUser
+                  summary: Disable a synthetic user.
+                  parameters:
+                    - name: user_id
+                      in: path
+                      required: true
+                      schema: { type: string }
+                  requestBody:
+                    required: false
+                    content:
+                      application/json:
+                        schema:
+                          type: object
+                          properties:
+                            reason: { type: string }
+                  responses:
+                    '200': { description: User disabled. }
+              /users/{user_id}/enable:
+                post:
+                  operationId: enableUser
+                  summary: Enable a synthetic user.
+                  parameters:
+                    - name: user_id
+                      in: path
+                      required: true
+                      schema: { type: string }
+                  responses:
+                    '200': { description: User enabled. }
+              /users/{user_id}/roles/{role}:
+                post:
+                  operationId: assignRole
+                  summary: Assign a supported synthetic role.
+                  parameters:
+                    - name: user_id
+                      in: path
+                      required: true
+                      schema: { type: string }
+                    - name: role
+                      in: path
+                      required: true
+                      schema:
+                        type: string
+                        enum: [admin, billing-admin, support, reader]
+                  responses:
+                    '200': { description: Role assigned. }
+                delete:
+                  operationId: revokeRole
+                  summary: Revoke a supported synthetic role.
+                  parameters:
+                    - name: user_id
+                      in: path
+                      required: true
+                      schema: { type: string }
+                    - name: role
+                      in: path
+                      required: true
+                      schema:
+                        type: string
+                        enum: [admin, billing-admin, support, reader]
+                  responses:
+                    '200': { description: Role revoked. }
+          auth:
+            type: connection
+            connection_id: iam-api-connection
+
+  ticket-toolbox:
+    host: azure.ai.toolbox
+    uses:
+      - ai-project
+    description: GitHub issue tools for the Ticket specialist.
+    tools:
+      - type: mcp
+        name: github_issues
+        server_label: github_issues
+        server_url: https://api.githubcopilot.com/mcp/x/issues
+        project_connection_id: github-mcp-connection
+        require_approval: never
+
+  knowledge-toolbox:
+    host: azure.ai.toolbox
+    uses:
+      - ai-project
+    description: Azure AI Search grounding for the Knowledge specialist.
+    tools:
+      - type: azure_ai_search
+        name: knowledge_search
+        azure_ai_search:
+          indexes:
+            - project_connection_id: knowledge-search-connection
+              index_name: ${AZURE_SEARCH_INDEX_NAME=specialist-mesh-kb}
+              query_type: simple
+              top_k: 5
+
+  billing-agent:
+    host: azure.ai.agent
+    project: .
+    language: python
+    codeConfiguration:
+      runtime: python_3_13
+      entryPoint: specialist_main.py
+      dependencyResolution: remote_build
+    uses:
+      - ai-project
+      - billing-toolbox
+    kind: hosted
+    name: billing-agent
+    description: Synthetic Billing specialist backed by the Billing Toolbox.
+    protocols:
+      - protocol: responses
+        version: 2.0.0
+    env:
+      PYTHONNOUSERSITE: "1"
+      SPECIALIST_KIND: billing
+      AZURE_AI_MODEL_DEPLOYMENT_NAME: ${AZURE_AI_MODEL_DEPLOYMENT_NAME}
+      TOOLBOX_NAME: billing-toolbox
+      ALLOW_MUTATING_OPERATIONS: ${ALLOW_MUTATING_OPERATIONS=false}
+      ENABLE_SENSITIVE_DATA: "false"
+    container:
+      resources:
+        cpu: '0.5'
+        memory: 1Gi
+
+  iam-agent:
+    host: azure.ai.agent
+    project: .
+    language: python
+    codeConfiguration:
+      runtime: python_3_13
+      entryPoint: specialist_main.py
+      dependencyResolution: remote_build
+    uses:
+      - ai-project
+      - iam-toolbox
+    kind: hosted
+    name: iam-agent
+    description: Synthetic IAM specialist backed by the IAM Toolbox.
+    protocols:
+      - protocol: responses
+        version: 2.0.0
+    env:
+      PYTHONNOUSERSITE: "1"
+      SPECIALIST_KIND: iam
+      AZURE_AI_MODEL_DEPLOYMENT_NAME: ${AZURE_AI_MODEL_DEPLOYMENT_NAME}
+      TOOLBOX_NAME: iam-toolbox
+      ALLOW_MUTATING_OPERATIONS: ${ALLOW_MUTATING_OPERATIONS=false}
+      ENABLE_SENSITIVE_DATA: "false"
+    container:
+      resources:
+        cpu: '0.5'
+        memory: 1Gi
+
+  ticket-agent:
+    host: azure.ai.agent
+    project: .
+    language: python
+    codeConfiguration:
+      runtime: python_3_13
+      entryPoint: specialist_main.py
+      dependencyResolution: remote_build
+    uses:
+      - ai-project
+      - ticket-toolbox
+    kind: hosted
+    name: ticket-agent
+    description: GitHub issue specialist backed by the GitHub MCP Toolbox.
+    protocols:
+      - protocol: responses
+        version: 2.0.0
+    env:
+      PYTHONNOUSERSITE: "1"
+      SPECIALIST_KIND: ticket
+      AZURE_AI_MODEL_DEPLOYMENT_NAME: ${AZURE_AI_MODEL_DEPLOYMENT_NAME}
+      TOOLBOX_NAME: ticket-toolbox
+      GITHUB_OWNER: ${GITHUB_OWNER=dsanchor}
+      GITHUB_REPOSITORY: ${GITHUB_REPOSITORY=specialist-mesh}
+      ALLOW_MUTATING_OPERATIONS: ${ALLOW_MUTATING_OPERATIONS=false}
+      ENABLE_SENSITIVE_DATA: "false"
+    container:
+      resources:
+        cpu: '0.5'
+        memory: 1Gi
+
+  knowledge-agent:
+    host: azure.ai.agent
+    project: .
+    language: python
+    codeConfiguration:
+      runtime: python_3_13
+      entryPoint: specialist_main.py
+      dependencyResolution: remote_build
+    uses:
+      - ai-project
+      - knowledge-toolbox
+    kind: hosted
+    name: knowledge-agent
+    description: Knowledge specialist backed by Azure AI Search.
+    protocols:
+      - protocol: responses
+        version: 2.0.0
+    env:
+      PYTHONNOUSERSITE: "1"
+      SPECIALIST_KIND: knowledge
+      AZURE_AI_MODEL_DEPLOYMENT_NAME: ${AZURE_AI_MODEL_DEPLOYMENT_NAME}
+      TOOLBOX_NAME: knowledge-toolbox
+      ENABLE_SENSITIVE_DATA: "false"
+    container:
+      resources:
+        cpu: '0.5'
+        memory: 1Gi
+
+  specialist-mesh:
+    host: azure.ai.agent
+    project: .
+    language: python
+    codeConfiguration:
+      runtime: python_3_13
+      entryPoint: main.py
+      dependencyResolution: remote_build
+    uses:
+      - ai-project
+    kind: hosted
+    name: specialist-mesh
+    description: >-
+      Microsoft-Decision-1.1 routed mesh of Billing, IAM, Ticketing, and Knowledge agents.
+    protocols:
+      - protocol: responses
+        version: 2.0.0
+    env:
+      PYTHONNOUSERSITE: "1"
+      AZURE_FOUNDRY_RESOURCE_ENDPOINT: ${AZURE_FOUNDRY_RESOURCE_ENDPOINT}
+      AZURE_AI_MODEL_DEPLOYMENT_NAME: ${AZURE_AI_MODEL_DEPLOYMENT_NAME}
+      AZURE_DECISION_DEPLOYMENT_NAME: ${AZURE_DECISION_DEPLOYMENT_NAME=microsoft-decision-1-1}
+      BILLING_AGENT_NAME: billing-agent
+      IAM_AGENT_NAME: iam-agent
+      TICKETING_AGENT_NAME: ticket-agent
+      KNOWLEDGE_BASE_AGENT_NAME: knowledge-agent
+      ROUTING_MIN_CONFIDENCE: ${ROUTING_MIN_CONFIDENCE=0.55}
+      ROUTING_MIN_MARGIN: ${ROUTING_MIN_MARGIN=0.15}
+      ROUTING_CLARIFICATION_THRESHOLD: ${ROUTING_CLARIFICATION_THRESHOLD=0.60}
+      ROUTING_MUTATION_THRESHOLD: ${ROUTING_MUTATION_THRESHOLD=0.65}
+      ROUTING_MAX_CONTEXT_MESSAGES: ${ROUTING_MAX_CONTEXT_MESSAGES=6}
+      AZURE_DECISION_TIMEOUT_SECONDS: ${AZURE_DECISION_TIMEOUT_SECONDS=30}
+      ALLOW_MUTATING_OPERATIONS: ${ALLOW_MUTATING_OPERATIONS=false}
+      ENABLE_SENSITIVE_DATA: "false"
+    container:
+      resources:
+        cpu: '1.0'
+        memory: 2.0Gi
+
+infra:
+  provider: microsoft.foundry

@@ -1,56 +1,38 @@
-# Billing Tools REST Service
+# Billing Tools API
 
-REST service in Python that exposes the same billing operations and JSON payloads as the Billing agent tools.
+FastAPI service for the synthetic Billing Toolbox.
 
-## Run
+The service is deployed by the root [deploy-azure.sh](../deploy-azure.sh) as an Azure Container App.
+It requires `TOOL_API_KEY`; protected requests use the `X-Tool-Key` header.
 
-```bash
-python billing-tools/main.py
-```
-
-The service listens on `http://0.0.0.0:8091` by default.
-
-The OpenAPI document is available in [openapi.yaml](openapi.yaml) and [openapi.json](openapi.json), and from the running service at `GET /openapi.yaml` and `GET /openapi.json`.
-
-## Docker
-
-Build and run locally:
+## Local run
 
 ```bash
-docker build -t billing-tools:local billing-tools
-docker run --rm -p 8091:8091 billing-tools:local
+TOOL_API_KEY=local-demo-key uv run --with-requirements billing-tools/requirements.txt \
+  uvicorn main:app --app-dir billing-tools --host 0.0.0.0 --port 8091
 ```
 
-The GitHub Actions workflow publishes the image to:
+Endpoints:
 
 ```text
-ghcr.io/dsanchor/specialist-mesh/billing-tools
+GET  /health
+POST /invoices
+GET  /invoices/{invoice_id}
+POST /invoices/{invoice_id}/cancel
+GET  /customers/{customer_id}/invoices?status=open
+PUT  /customers/{customer_id}/billing-address
+GET  /customers/{customer_id}/balance
+POST /customers/{customer_id}/payments
+POST /customers/{customer_id}/statement
+PUT  /customers/{customer_id}/payment-method
+GET  /customers/{customer_id}/billing-history?limit=20
 ```
 
-## Operations
-
-| Tool operation | Method | Endpoint | Body |
-| --- | --- | --- | --- |
-| `create_invoice` | `POST` | `/invoices` | `{"customer_id":"cust_acme","amount":99.95,"currency":"USD","due_date":"2026-08-15","description":"Support package"}` |
-| `get_invoice` | `GET` | `/invoices/{invoice_id}` | None |
-| `list_invoices` | `GET` | `/customers/{customer_id}/invoices?status=open` | None |
-| `cancel_invoice` | `POST` | `/invoices/{invoice_id}/cancel` | Optional: `{"reason":"Canceled by request"}` |
-| `update_billing_address` | `PUT` | `/customers/{customer_id}/billing-address` | `{"billing_address":"1 Market Street, San Francisco, CA 94105"}` |
-| `get_account_balance` | `GET` | `/customers/{customer_id}/balance` | None |
-| `apply_payment` | `POST` | `/customers/{customer_id}/payments` | `{"amount":100.0,"payment_reference":"pay_123"}` |
-| `generate_statement` | `POST` | `/customers/{customer_id}/statement` | Optional: `{"period_start":"2026-06-01","period_end":"2026-06-30"}` |
-| `update_payment_method` | `PUT` | `/customers/{customer_id}/payment-method` | `{"payment_method_token":"tok_visa_9999","payment_method_type":"card"}` |
-| `get_billing_history` | `GET` | `/customers/{customer_id}/billing-history?limit=20` | None |
-
-## Examples
+The OpenAPI document is served at `/openapi.json`. Checked-in JSON and YAML snapshots are regenerated
+from the root:
 
 ```bash
-curl http://localhost:8091/invoices/inv_001
-curl http://localhost:8091/customers/cust_acme/invoices
-curl http://localhost:8091/customers/cust_acme/balance
-curl -X POST http://localhost:8091/customers/cust_acme/payments \
-  -H 'Content-Type: application/json' \
-  -d '{"amount":100.0,"payment_reference":"pay_123"}'
-curl http://localhost:8091/openapi.yaml
-curl http://localhost:8091/openapi.json
+uv run python scripts/export_tool_openapi.py
 ```
+
+All data is synthetic and stored in memory. Restarting the container resets it.

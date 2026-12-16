@@ -1,17 +1,25 @@
 name: specialist-mesh
-description: Multi-agent specialist mesh for billing, IAM, ticketing, and knowledge workflows.
+description: >-
+  Decision-routed mesh of Billing, IAM, Ticketing, and Knowledge hosted agents.
 template:
   name: specialist-mesh
   kind: hosted
   protocols:
     - protocol: responses
-      version: 1.0.0
+      version: 2.0.0
   environment_variables:
     - name: AZURE_AI_MODEL_DEPLOYMENT_NAME
-      value: "{{AZURE_AI_MODEL_DEPLOYMENT_NAME}}"
+      value: ${AZURE_AI_MODEL_DEPLOYMENT_NAME}
+    - name: AZURE_FOUNDRY_RESOURCE_ENDPOINT
+      value: ${AZURE_FOUNDRY_RESOURCE_ENDPOINT}
+    - name: AZURE_DECISION_DEPLOYMENT_NAME
+      value: ${AZURE_DECISION_DEPLOYMENT_NAME}
     - name: ENABLE_SENSITIVE_DATA
-      value: true
+      value: "false"
 resources:
   - kind: model
     id: gpt-5.4-mini
     name: AZURE_AI_MODEL_DEPLOYMENT_NAME
+  - kind: model
+    id: Microsoft-Decision-1.1
+    name: AZURE_DECISION_DEPLOYMENT_NAME
