@@ -151,8 +151,8 @@ def index_definition(index_name: str) -> dict[str, object]:
                     "name": SEMANTIC_CONFIGURATION,
                     "prioritizedFields": {
                         "titleField": {"fieldName": "title"},
-                        "contentFields": [{"fieldName": "content"}],
-                        "keywordsFields": [{"fieldName": "tags"}],
+                        "prioritizedContentFields": [{"fieldName": "content"}],
+                        "prioritizedKeywordsFields": [{"fieldName": "tags"}],
                     },
                 }
             ]
@@ -258,12 +258,21 @@ def main() -> int:
         api_key=api_key,
         payload={"value": documents},
     )
-    failed = [item for item in result.get("value", []) if not item.get("succeeded", False)]
+    failed = failed_indexing_results(result)
     if failed:
         raise RuntimeError(f"Azure AI Search failed to index documents: {failed}")
 
     print(f"Indexed {len(documents)} Markdown documents into {index_name} at {endpoint}.")
     return 0
+
+
+def failed_indexing_results(result: dict[str, object]) -> list[dict[str, object]]:
+    failed = []
+    for item in result.get("value", []):
+        if item.get("succeeded", item.get("status", False)):
+            continue
+        failed.append(item)
+    return failed
 
 
 if __name__ == "__main__":
