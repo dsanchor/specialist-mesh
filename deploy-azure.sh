@@ -131,6 +131,14 @@ else
     --no-prompt
 fi
 
+ENV_SUFFIX="$(
+  printf '%s' "${AZD_ENV_NAME}" \
+    | tr '[:upper:]_' '[:lower:]-' \
+    | sed -E 's/[^a-z0-9-]+/-/g; s/^-+//; s/-+$//; s/--+/-/g' \
+    | cut -c1-12
+)"
+ENV_SUFFIX="${ENV_SUFFIX:-dev}"
+
 log "Writing non-secret deployment configuration to the azd environment."
 azd_foundry env set AZURE_SUBSCRIPTION_ID "$AZURE_SUBSCRIPTION_ID"
 azd_foundry env set AZURE_LOCATION "$AZURE_LOCATION"
@@ -158,10 +166,18 @@ azd_foundry env set ALLOW_MUTATING_OPERATIONS \
 
 if [[ -n "${FOUNDRY_PROJECT_ENDPOINT:-}" ]]; then
   require_value AZURE_AI_PROJECT_ID
+  if [[ -z "${AZURE_RESOURCE_GROUP:-}" && "$AZURE_AI_PROJECT_ID" =~ /resourceGroups/([^/]+)/ ]]; then
+    AZURE_RESOURCE_GROUP="${BASH_REMATCH[1]}"
+  fi
+  [[ -n "${AZURE_RESOURCE_GROUP:-}" ]] || \
+    fail "Could not determine the existing Foundry resource group from AZURE_AI_PROJECT_ID."
   azd_foundry env set FOUNDRY_PROJECT_ENDPOINT "$FOUNDRY_PROJECT_ENDPOINT"
   azd_foundry env set AZURE_AI_PROJECT_ID "$AZURE_AI_PROJECT_ID"
+  azd_foundry env set AZURE_RESOURCE_GROUP "$AZURE_RESOURCE_GROUP"
 else
   require_value AZURE_AI_PROJECT_NAME
+  AZURE_RESOURCE_GROUP="${AZURE_RESOURCE_GROUP:-rg-specialist-mesh-${ENV_SUFFIX}}"
+  azd_foundry env set AZURE_RESOURCE_GROUP "$AZURE_RESOURCE_GROUP"
   azd_foundry env set AZURE_AI_PROJECT_NAME "$AZURE_AI_PROJECT_NAME"
 fi
 
@@ -202,14 +218,7 @@ fi
 
 if [[ "$SKIP_TOOL_APPS" == false ]]; then
   require_command curl
-  ENV_SUFFIX="$(
-    printf '%s' "${AZD_ENV_NAME}" \
-      | tr '[:upper:]_' '[:lower:]-' \
-      | sed -E 's/[^a-z0-9-]+/-/g; s/^-+//; s/-+$//; s/--+/-/g' \
-      | cut -c1-12
-  )"
-  ENV_SUFFIX="${ENV_SUFFIX:-dev}"
-  TOOLS_RESOURCE_GROUP="${TOOLS_RESOURCE_GROUP:-rg-specialist-mesh-tools-${ENV_SUFFIX}}"
+  TOOLS_RESOURCE_GROUP="$AZURE_RESOURCE_GROUP"
   TOOLS_CONTAINERAPPS_ENV="${TOOLS_CONTAINERAPPS_ENV:-sm-tools-${ENV_SUFFIX}}"
   BILLING_TOOLS_APP_NAME="${BILLING_TOOLS_APP_NAME:-sm-billing-${ENV_SUFFIX}}"
   IAM_TOOLS_APP_NAME="${IAM_TOOLS_APP_NAME:-sm-iam-${ENV_SUFFIX}}"
@@ -390,6 +399,7 @@ fi
 
 log "Deployment completed."
 printf 'Foundry project: %s\n' "$FOUNDRY_PROJECT_ENDPOINT"
+printf 'Resource group:  %s\n' "$AZURE_RESOURCE_GROUP"
 printf 'Billing image:   %s\n' "$BILLING_TOOLS_IMAGE"
 printf 'Billing tools:   %s\n' "$BILLING_TOOLS_URL"
 printf 'IAM image:       %s\n' "$IAM_TOOLS_IMAGE"

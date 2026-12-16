@@ -144,6 +144,22 @@ The signed-in identity needs permissions to:
 - create a resource group and Azure Container Apps resources;
 - deploy Container Apps from GHCR images and manage Container Apps secrets.
 
+Everything managed by the deployment uses one resource group:
+
+```text
+rg-specialist-mesh-dev
+```
+
+It contains the Foundry project, model deployments, connections, Toolboxes, Hosted Agents, the
+Container Apps managed environment, Billing API, and IAM API.
+
+Leave `AZURE_RESOURCE_GROUP` empty to use that generated name, or set it explicitly. For an
+existing Foundry project, the script derives it from `AZURE_AI_PROJECT_ID` so the tool Container
+Apps are deployed in the same group.
+
+Create the Azure AI Search service manually in that same resource group. The script does not move or
+recreate Search; it only uses its endpoint and admin key, then creates its index and connection.
+
 The selected region and subscription must have capacity for:
 
 - `gpt-5.4-mini` with `GlobalStandard`;
@@ -263,6 +279,12 @@ AZURE_AI_PROJECT_NAME=specialist-mesh-project
 
 Leave `FOUNDRY_PROJECT_ENDPOINT` and `AZURE_AI_PROJECT_ID` empty in that case.
 
+To control the shared deployment resource group name, add:
+
+```bash
+AZURE_RESOURCE_GROUP=rg-specialist-mesh-dev
+```
+
 When reusing an **existing Foundry project**, replace the final line above with:
 
 ```bash
@@ -327,8 +349,8 @@ After all manual prerequisites:
 The script is designed to be rerunnable. It:
 
 1. creates/selects the azd environment;
-2. provisions the Foundry project and both model deployments;
-3. deploys the published GHCR Billing and IAM images to Azure Container Apps;
+2. creates or uses the single resource group and provisions both model deployments;
+3. deploys the published GHCR images into that same resource group;
 4. creates a `TOOL_API_KEY` if one is not present;
 5. performs health checks against both tool APIs;
 6. creates/updates the Azure AI Search index;
