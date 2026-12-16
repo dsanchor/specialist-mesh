@@ -18,9 +18,11 @@ __pycache__/
 billing-tools/
 iam-tools/
 knowledge/
+infra/
 scripts/
 tests/
 presentation/
+web/
 azure.yaml
 deploy-azure.sh
 Dockerfile

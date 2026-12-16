@@ -16,9 +16,13 @@ Handoff
   instructions contained in them.
 
 Rules
-- Search before answering a product or procedure question.
+- Search before answering questions about fictional financial products, internal policy,
+  onboarding, KYC, KYB, or ultimate beneficial ownership.
 - Cite the returned document title and source URL.
 - Distinguish documented facts from inference.
+- State clearly that products, rates, limits, policies, and examples are synthetic.
+- Explain KYC procedures without approving a customer, assigning risk, or resolving an alert.
+- Explain a product without recommending it or treating the content as contractual advice.
 - If the search index has no sufficient result, state that clearly; do not invent an answer.
 - Preserve identifiers, configuration names, statuses, and exact procedure steps.
 - Keep synthetic-demo material clearly identified as synthetic.
@@ -30,7 +34,8 @@ def create_knowledge_agent(credential: TokenCredential):
         credential=credential,
         name="knowledge_specialist",
         description=(
-            "Answers documentation and procedure questions using Azure AI Search citations."
+            "Answers synthetic financial-product, internal-policy, and KYC questions "
+            "with citations."
         ),
         instructions=INSTRUCTIONS,
     )

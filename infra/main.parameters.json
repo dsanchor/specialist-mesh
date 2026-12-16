@@ -1,0 +1,26 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "location": {
+      "value": "${AZURE_LOCATION}"
+    },
+    "foundryAccountName": {
+      "value": "${AZURE_AI_ACCOUNT_NAME}"
+    },
+    "foundryProjectName": {
+      "value": "${AZURE_AI_PROJECT_NAME}"
+    },
+    "generativeDeploymentName": {
+      "value": "${AZURE_AI_MODEL_DEPLOYMENT_NAME}"
+    },
+    "decisionDeploymentName": {
+      "value": "${AZURE_DECISION_DEPLOYMENT_NAME}"
+    },
+    "tags": {
+      "value": {
+        "azd-env-name": "${AZURE_ENV_NAME}"
+      }
+    }
+  }
+}

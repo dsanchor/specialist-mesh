@@ -1,0 +1,76 @@
+export function parseSseBlocks(buffer) {
+  const blocks = buffer.split(/\r?\n\r?\n/)
+  return {
+    complete: blocks.slice(0, -1),
+    remainder: blocks.at(-1) ?? '',
+  }
+}
+
+export function parseSseEvent(block) {
+  let event = ''
+  const data = []
+
+  for (const line of block.split(/\r?\n/)) {
+    if (line.startsWith('event:')) {
+      event = line.slice(6).trim()
+    } else if (line.startsWith('data:')) {
+      data.push(line.slice(5).trimStart())
+    }
+  }
+
+  if (data.length === 0 || data.join('') === '[DONE]') {
+    return { type: event || 'done', data: null }
+  }
+
+  const parsed = JSON.parse(data.join('\n'))
+  return { type: event || parsed.type || 'message', data: parsed }
+}
+
+export function extractDelta(event) {
+  if (!event?.data || typeof event.data !== 'object') {
+    return ''
+  }
+  const { type } = event.data
+  if (event.type === 'response.output_text.delta' || type === 'response.output_text.delta') {
+    return typeof event.data.delta === 'string' ? event.data.delta : ''
+  }
+  return ''
+}
+
+export function extractResponseMetadata(event) {
+  if (!event?.data || typeof event.data !== 'object') {
+    return {}
+  }
+  const type = event.data.type || event.type
+  if (type === 'response.created' || type === 'response.in_progress') {
+    return {
+      responseId: event.data.response?.id ?? event.data.id,
+    }
+  }
+  if (type === 'response.completed') {
+    const response = event.data.response ?? event.data
+    return {
+      responseId: response.id,
+      outputText:
+        typeof response.output_text === 'string' ? response.output_text : undefined,
+      usage: response.usage,
+    }
+  }
+  return {}
+}
+
+export function extractCompletedText(payload) {
+  if (typeof payload?.output_text === 'string') {
+    return payload.output_text
+  }
+
+  const chunks = []
+  for (const item of payload?.output ?? []) {
+    for (const content of item?.content ?? []) {
+      if (content?.type === 'output_text' && typeof content.text === 'string') {
+        chunks.push(content.text)
+      }
+    }
+  }
+  return chunks.join('')
+}

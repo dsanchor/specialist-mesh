@@ -8,6 +8,7 @@ SKIP_TOOL_APPS=false
 SKIP_INGESTION=false
 SKIP_PROVISION=false
 SKIP_SMOKE_TEST=false
+SKIP_WEB=false
 
 usage() {
   cat <<'EOF'
@@ -19,6 +20,7 @@ Options:
   --skip-ingestion      Reuse the existing Azure AI Search index without uploading knowledge/Markdown.
   --skip-provision      Skip azd provision when the Foundry project and model deployments already exist.
   --skip-smoke-test     Do not invoke the deployed mesh after deployment.
+  --skip-web            Do not deploy the public React chat UI Container App.
   -h, --help            Show this help.
 EOF
 }
@@ -44,6 +46,10 @@ while (($#)); do
       ;;
     --skip-smoke-test)
       SKIP_SMOKE_TEST=true
+      shift
+      ;;
+    --skip-web)
+      SKIP_WEB=true
       shift
       ;;
     -h|--help)
@@ -147,10 +153,11 @@ azd_foundry env set GITHUB_OWNER "${GITHUB_OWNER:-dsanchor}"
 azd_foundry env set GITHUB_REPOSITORY "${GITHUB_REPOSITORY:-specialist-mesh}"
 BILLING_TOOLS_IMAGE="${BILLING_TOOLS_IMAGE:-ghcr.io/${GITHUB_OWNER:-dsanchor}/${GITHUB_REPOSITORY:-specialist-mesh}/billing-tools:latest}"
 IAM_TOOLS_IMAGE="${IAM_TOOLS_IMAGE:-ghcr.io/${GITHUB_OWNER:-dsanchor}/${GITHUB_REPOSITORY:-specialist-mesh}/iam-tools:latest}"
+WEB_IMAGE="${WEB_IMAGE:-ghcr.io/${GITHUB_OWNER:-dsanchor}/${GITHUB_REPOSITORY:-specialist-mesh}/chat-ui:latest}"
 azd_foundry env set AZURE_AI_MODEL_DEPLOYMENT_NAME \
-  "${AZURE_AI_MODEL_DEPLOYMENT_NAME:-gpt-5.4-mini}"
+  "${AZURE_AI_MODEL_DEPLOYMENT_NAME:-gpt-6-luna}"
 azd_foundry env set AZURE_DECISION_DEPLOYMENT_NAME \
-  "${AZURE_DECISION_DEPLOYMENT_NAME:-microsoft-decision-1-1}"
+  "${AZURE_DECISION_DEPLOYMENT_NAME:-dec11}"
 azd_foundry env set ROUTING_MIN_CONFIDENCE "${ROUTING_MIN_CONFIDENCE:-0.55}"
 azd_foundry env set ROUTING_MIN_MARGIN "${ROUTING_MIN_MARGIN:-0.15}"
 azd_foundry env set ROUTING_CLARIFICATION_THRESHOLD \
@@ -176,8 +183,10 @@ if [[ -n "${FOUNDRY_PROJECT_ENDPOINT:-}" ]]; then
   azd_foundry env set AZURE_RESOURCE_GROUP "$AZURE_RESOURCE_GROUP"
 else
   require_value AZURE_AI_PROJECT_NAME
+  require_value AZURE_AI_ACCOUNT_NAME
   AZURE_RESOURCE_GROUP="${AZURE_RESOURCE_GROUP:-rg-specialist-mesh-${ENV_SUFFIX}}"
   azd_foundry env set AZURE_RESOURCE_GROUP "$AZURE_RESOURCE_GROUP"
+  azd_foundry env set AZURE_AI_ACCOUNT_NAME "$AZURE_AI_ACCOUNT_NAME"
   azd_foundry env set AZURE_AI_PROJECT_NAME "$AZURE_AI_PROJECT_NAME"
 fi
 
@@ -219,26 +228,33 @@ fi
 if [[ "$SKIP_TOOL_APPS" == false ]]; then
   require_command curl
   TOOLS_RESOURCE_GROUP="$AZURE_RESOURCE_GROUP"
+  TOOLS_AZURE_LOCATION="${TOOLS_AZURE_LOCATION:-$AZURE_LOCATION}"
   TOOLS_CONTAINERAPPS_ENV="${TOOLS_CONTAINERAPPS_ENV:-sm-tools-${ENV_SUFFIX}}"
   BILLING_TOOLS_APP_NAME="${BILLING_TOOLS_APP_NAME:-sm-billing-${ENV_SUFFIX}}"
   IAM_TOOLS_APP_NAME="${IAM_TOOLS_APP_NAME:-sm-iam-${ENV_SUFFIX}}"
 
-  log "Preparing the Container Apps resource group and environment."
+  log "Preparing Container Apps environment $TOOLS_CONTAINERAPPS_ENV in $TOOLS_AZURE_LOCATION."
   az provider register --namespace Microsoft.App --wait --only-show-errors
   az provider register --namespace Microsoft.OperationalInsights --wait --only-show-errors
   az group create \
     --name "$TOOLS_RESOURCE_GROUP" \
     --location "$AZURE_LOCATION" \
     --output none
-  if ! az containerapp env show \
+  if TOOLS_ENV_STATE="$(az containerapp env show \
     --name "$TOOLS_CONTAINERAPPS_ENV" \
     --resource-group "$TOOLS_RESOURCE_GROUP" \
-    --output none 2>/dev/null; then
+    --query properties.provisioningState \
+    --output tsv 2>/dev/null)"; then
+    [[ "$TOOLS_ENV_STATE" == "Succeeded" ]] || \
+      fail "Container Apps environment $TOOLS_CONTAINERAPPS_ENV is in state '$TOOLS_ENV_STATE'. Set TOOLS_CONTAINERAPPS_ENV to a new name and TOOLS_AZURE_LOCATION to a region with capacity. No existing environment was deleted."
+  else
     az containerapp env create \
       --name "$TOOLS_CONTAINERAPPS_ENV" \
       --resource-group "$TOOLS_RESOURCE_GROUP" \
-      --location "$AZURE_LOCATION" \
-      --output none
+      --location "$TOOLS_AZURE_LOCATION" \
+      --logs-destination log-analytics \
+      --output none || \
+      fail "Could not create Container Apps environment $TOOLS_CONTAINERAPPS_ENV in $TOOLS_AZURE_LOCATION. If Azure reports regional capacity exhaustion, choose another TOOLS_AZURE_LOCATION and a new TOOLS_CONTAINERAPPS_ENV name; keep AZURE_LOCATION unchanged for Foundry."
   fi
 
   deploy_tool_app() {
@@ -260,13 +276,12 @@ if [[ "$SKIP_TOOL_APPS" == false ]]; then
     az containerapp up \
       --name "$app_name" \
       --resource-group "$TOOLS_RESOURCE_GROUP" \
-      --location "$AZURE_LOCATION" \
+      --location "$TOOLS_AZURE_LOCATION" \
       --environment "$TOOLS_CONTAINERAPPS_ENV" \
       --image "$image" \
       "${registry_args[@]}" \
       --ingress external \
-      --target-port "$port" \
-      --output none
+      --target-port "$port"
 
     az containerapp secret set \
       --name "$app_name" \
@@ -384,6 +399,112 @@ done
 log "Deploying the decision-routed mesh Hosted Agent."
 azd_foundry deploy specialist-mesh --no-prompt
 
+if [[ "$SKIP_WEB" == false ]]; then
+  WEB_APP_NAME="${WEB_APP_NAME:-sm-chat-${ENV_SUFFIX}}"
+  TOOLS_AZURE_LOCATION="${TOOLS_AZURE_LOCATION:-$AZURE_LOCATION}"
+  TOOLS_CONTAINERAPPS_ENV="${TOOLS_CONTAINERAPPS_ENV:-sm-tools-${ENV_SUFFIX}}"
+  registry_args=()
+  if [[ -n "${GHCR_TOKEN:-}" ]]; then
+    require_value GHCR_USERNAME
+    registry_args+=(
+      --registry-server ghcr.io
+      --registry-username "$GHCR_USERNAME"
+      --registry-password "$GHCR_TOKEN"
+    )
+  fi
+
+  az provider register --namespace Microsoft.App --wait --only-show-errors
+  az provider register --namespace Microsoft.OperationalInsights --wait --only-show-errors
+  az group create \
+    --name "$AZURE_RESOURCE_GROUP" \
+    --location "$AZURE_LOCATION" \
+    --output none
+  if WEB_TOOLS_ENV_STATE="$(az containerapp env show \
+    --name "$TOOLS_CONTAINERAPPS_ENV" \
+    --resource-group "$AZURE_RESOURCE_GROUP" \
+    --query properties.provisioningState \
+    --output tsv 2>/dev/null)"; then
+    [[ "$WEB_TOOLS_ENV_STATE" == "Succeeded" ]] || \
+      fail "Container Apps environment $TOOLS_CONTAINERAPPS_ENV is in state '$WEB_TOOLS_ENV_STATE'."
+  else
+    az containerapp env create \
+      --name "$TOOLS_CONTAINERAPPS_ENV" \
+      --resource-group "$AZURE_RESOURCE_GROUP" \
+      --location "$TOOLS_AZURE_LOCATION" \
+      --logs-destination log-analytics \
+      --output none
+  fi
+
+  log "Deploying the public React chat UI from $WEB_IMAGE."
+  az containerapp up \
+    --name "$WEB_APP_NAME" \
+    --resource-group "$AZURE_RESOURCE_GROUP" \
+    --location "$TOOLS_AZURE_LOCATION" \
+    --environment "$TOOLS_CONTAINERAPPS_ENV" \
+    --image "$WEB_IMAGE" \
+    "${registry_args[@]}" \
+    --ingress external \
+    --target-port 8080
+
+  az containerapp identity assign \
+    --name "$WEB_APP_NAME" \
+    --resource-group "$AZURE_RESOURCE_GROUP" \
+    --system-assigned \
+    --output none
+  az containerapp update \
+    --name "$WEB_APP_NAME" \
+    --resource-group "$AZURE_RESOURCE_GROUP" \
+    --set-env-vars \
+      "FOUNDRY_PROJECT_ENDPOINT=$FOUNDRY_PROJECT_ENDPOINT" \
+      "ORCHESTRATOR_AGENT_NAME=specialist-mesh" \
+      "MOCK_AGENT=false" \
+      "PORT=8080" \
+      "CHAT_RATE_LIMIT_PER_MINUTE=${CHAT_RATE_LIMIT_PER_MINUTE:-30}" \
+    --min-replicas 1 \
+    --max-replicas 3 \
+    --output none
+
+  WEB_PRINCIPAL_ID="$(az containerapp show \
+    --name "$WEB_APP_NAME" \
+    --resource-group "$AZURE_RESOURCE_GROUP" \
+    --query identity.principalId \
+    --output tsv)"
+  AZURE_AI_PROJECT_ID="$(get_azd_value AZURE_AI_PROJECT_ID)"
+  [[ -n "$WEB_PRINCIPAL_ID" && -n "$AZURE_AI_PROJECT_ID" ]] || \
+    fail "Could not resolve the web app Managed Identity or Foundry project resource ID."
+
+  assignment_count="$(az role assignment list \
+    --assignee "$WEB_PRINCIPAL_ID" \
+    --scope "$AZURE_AI_PROJECT_ID" \
+    --role "Foundry Agent Consumer" \
+    --query 'length(@)' \
+    --output tsv)"
+  if [[ "$assignment_count" -eq 0 ]]; then
+    az role assignment create \
+      --assignee-object-id "$WEB_PRINCIPAL_ID" \
+      --assignee-principal-type ServicePrincipal \
+      --role "Foundry Agent Consumer" \
+      --scope "$AZURE_AI_PROJECT_ID" \
+      --output none
+  fi
+
+  WEB_FQDN="$(az containerapp show \
+    --name "$WEB_APP_NAME" \
+    --resource-group "$AZURE_RESOURCE_GROUP" \
+    --query properties.configuration.ingress.fqdn \
+    --output tsv)"
+  WEB_URL="https://${WEB_FQDN}"
+  healthy=false
+  for _ in $(seq 1 30); do
+    if curl --fail --silent --show-error "${WEB_URL}/healthz" >/dev/null; then
+      healthy=true
+      break
+    fi
+    sleep 5
+  done
+  [[ "$healthy" == true ]] || fail "Health check failed for ${WEB_URL}/healthz."
+fi
+
 for service in billing-agent iam-agent ticket-agent knowledge-agent specialist-mesh; do
   azd_foundry ai agent show "$service" --output json \
     | python3.13 -c \
@@ -404,3 +525,7 @@ printf 'Billing image:   %s\n' "$BILLING_TOOLS_IMAGE"
 printf 'Billing tools:   %s\n' "$BILLING_TOOLS_URL"
 printf 'IAM image:       %s\n' "$IAM_TOOLS_IMAGE"
 printf 'IAM tools:       %s\n' "$IAM_TOOLS_URL"
+if [[ "$SKIP_WEB" == false ]]; then
+  printf 'Web image:       %s\n' "$WEB_IMAGE"
+  printf 'Web URL:         %s\n' "$WEB_URL"
+fi

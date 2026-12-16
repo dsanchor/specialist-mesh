@@ -33,7 +33,10 @@ PARTICIPANT_CRITERIA = {
         "not_for": "Responding to product questions without an issue-management action",
     },
     "knowledge_specialist": {
-        "covers": "Product documentation, procedures, knowledge-base answers, and cited guidance",
+        "covers": (
+            "Fictional financial product information, internal rules, KYC, KYB, and "
+            "cited procedure guidance"
+        ),
         "not_for": "Live account or billing operations",
     },
     "cannot_tell": {

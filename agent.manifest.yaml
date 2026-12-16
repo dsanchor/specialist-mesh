@@ -18,7 +18,7 @@ template:
       value: "false"
 resources:
   - kind: model
-    id: gpt-5.4-mini
+    id: gpt-6-luna
     name: AZURE_AI_MODEL_DEPLOYMENT_NAME
   - kind: model
     id: Microsoft-Decision-1.1

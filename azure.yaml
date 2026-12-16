@@ -14,15 +14,15 @@ services:
   ai-project:
     host: azure.ai.project
     deployments:
-      - name: gpt-5.4-mini
+      - name: ${AZURE_AI_MODEL_DEPLOYMENT_NAME=gpt-6-luna}
         model:
           format: OpenAI
-          name: gpt-5.4-mini
-          version: '2026-03-17'
+          name: gpt-6-luna
+          version: '2026-09-22'
         sku:
           name: GlobalStandard
           capacity: 10
-      - name: microsoft-decision-1-1
+      - name: ${AZURE_DECISION_DEPLOYMENT_NAME=dec11}
         model:
           format: Microsoft
           name: Microsoft-Decision-1.1
@@ -567,8 +567,8 @@ services:
     env:
       PYTHONNOUSERSITE: "1"
       AZURE_FOUNDRY_RESOURCE_ENDPOINT: ${AZURE_FOUNDRY_RESOURCE_ENDPOINT}
-      AZURE_AI_MODEL_DEPLOYMENT_NAME: ${AZURE_AI_MODEL_DEPLOYMENT_NAME}
-      AZURE_DECISION_DEPLOYMENT_NAME: ${AZURE_DECISION_DEPLOYMENT_NAME=microsoft-decision-1-1}
+      AZURE_AI_MODEL_DEPLOYMENT_NAME: ${AZURE_AI_MODEL_DEPLOYMENT_NAME=gpt-6-luna}
+      AZURE_DECISION_DEPLOYMENT_NAME: ${AZURE_DECISION_DEPLOYMENT_NAME=dec11}
       BILLING_AGENT_NAME: billing-agent
       IAM_AGENT_NAME: iam-agent
       TICKETING_AGENT_NAME: ticket-agent
@@ -587,4 +587,5 @@ services:
         memory: 2.0Gi
 
 infra:
-  provider: microsoft.foundry
+  provider: bicep
+  path: infra

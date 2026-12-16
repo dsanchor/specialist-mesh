@@ -16,9 +16,17 @@ General, ambiguous, or policy-blocked requests are answered by a lightweight orc
 Microsoft-Decision-1.1 does not generate the response and does not authorize actions; it only
 returns typed probabilities for routing and gates.
 
+The repository also includes a public React chat UI that calls the main Hosted Agent through a secure
+Container Apps backend-for-frontend. The browser never receives an Azure credential.
+
 ## Architecture
 
 ```text
+                    Public React chat UI
+                    (Container App + BFF)
+                              |
+                         Managed Identity
+                              |
                          Hosted Responses API
                                   |
                         +---------v----------+
@@ -54,6 +62,9 @@ All five agents are deployed as Hosted Agents with the Responses 2.0 protocol. T
 tool schemas live in four Foundry Toolboxes. The Billing and IAM REST services are Azure Container
 Apps; they are tool backends, not Hosted Agents.
 
+The chat UI is a separate public Container App. Its system-assigned Managed Identity has only the
+`Foundry Agent Consumer` role at Foundry project scope.
+
 ## Repository contents
 
 | Path | Purpose |
@@ -63,6 +74,7 @@ Apps; they are tool backends, not Hosted Agents.
 | [agents/](agents/) | Decision routing, policy, handoff filtering, and specialist definitions. |
 | [billing-tools/](billing-tools/) | Authenticated FastAPI Billing tool service. |
 | [iam-tools/](iam-tools/) | Authenticated FastAPI IAM tool service. |
+| [web/](web/) | React/Vite chat UI and Node Express Foundry BFF. |
 | [knowledge/](knowledge/) | Synthetic Markdown documents for Azure AI Search. |
 | [azure.yaml](azure.yaml) | Foundry models, Toolboxes, and five Hosted Agent services. |
 | [deploy-azure.sh](deploy-azure.sh) | End-to-end Azure deployment script. |
@@ -162,8 +174,8 @@ recreate Search; it only uses its endpoint and admin key, then creates its index
 
 The selected region and subscription must have capacity for:
 
-- `gpt-5.4-mini` with `GlobalStandard`;
-- `Microsoft-Decision-1.1` with `GlobalStandard`.
+- underlying model `gpt-6-luna`, deployed as `gpt-6-luna` by default;
+- underlying model `Microsoft-Decision-1.1`, deployed as `dec11`.
 
 Microsoft-Decision-1.1 currently supports `GlobalStandard` and selected `DataZoneStandard` regions.
 Check model availability and quota in the Foundry model catalog before deployment.
@@ -181,18 +193,20 @@ GITHUB_OWNER=dsanchor
 GITHUB_REPOSITORY=specialist-mesh
 ```
 
-### 5. Publish or verify the Billing and IAM images
+### 5. Publish or verify the Billing, IAM, and web images
 
-The Billing and IAM images are **not built by `deploy-azure.sh`**. GitHub Actions builds them:
+The three Container App images are **not built by `deploy-azure.sh`**. GitHub Actions builds them:
 
 ```text
 ghcr.io/dsanchor/specialist-mesh/billing-tools
 ghcr.io/dsanchor/specialist-mesh/iam-tools
+ghcr.io/dsanchor/specialist-mesh/chat-ui
 ```
 
 The workflows [.github/workflows/billing-tools-image.yml](.github/workflows/billing-tools-image.yml)
 and [.github/workflows/iam-tools-image.yml](.github/workflows/iam-tools-image.yml) publish on pushes
-to `main` and can be started with `workflow_dispatch`. Pull requests only build and verify the
+to `main`. [.github/workflows/web-image.yml](.github/workflows/web-image.yml) also runs the frontend
+lint, tests, and production build before publishing `chat-ui`. Pull requests only build and verify
 images; they do not push them.
 
 Published tags include:
@@ -207,10 +221,11 @@ want is available. For reproducible deployments, set commit-specific tags:
 ```text
 BILLING_TOOLS_IMAGE=ghcr.io/dsanchor/specialist-mesh/billing-tools:sha-<commit>
 IAM_TOOLS_IMAGE=ghcr.io/dsanchor/specialist-mesh/iam-tools:sha-<commit>
+WEB_IMAGE=ghcr.io/dsanchor/specialist-mesh/chat-ui:sha-<commit>
 ```
 
-Both `latest` images currently allow anonymous pull because the corresponding GHCR packages are
-public. No registry credentials are required. If the package visibility is changed to private, also
+The `latest` images allow anonymous pull when their corresponding GHCR packages are public.
+No registry credentials are required. If package visibility is changed to private, also
 set:
 
 ```text
@@ -222,7 +237,7 @@ Keep `GHCR_TOKEN` separate from the PAT used by the Ticket specialist unless the
 has the required scopes.
 
 The five Foundry agents do not use these images. They are packaged and deployed as Python code by
-`azd`; only the two Container Apps use GHCR images.
+`azd`; Billing, IAM, and the React BFF are the Container Apps that use GHCR images.
 
 ### 6. Prepare Azure AI Search
 
@@ -238,7 +253,8 @@ The script creates or updates the index; the Search service itself is a prerequi
 For a new project, leave `FOUNDRY_PROJECT_ENDPOINT` empty and set:
 
 ```text
-AZURE_AI_PROJECT_NAME=specialist-mesh-project
+AZURE_AI_ACCOUNT_NAME=smf7c4f3e
+AZURE_AI_PROJECT_NAME=smproj
 ```
 
 For an existing project, set both:
@@ -274,10 +290,23 @@ AZURE_LOCATION=swedencentral
 GITHUB_PAT=<fine-grained-github-pat>
 AZURE_SEARCH_ENDPOINT=https://<search-name>.search.windows.net
 AZURE_SEARCH_ADMIN_KEY=<search-admin-key>
-AZURE_AI_PROJECT_NAME=specialist-mesh-project
+AZURE_AI_ACCOUNT_NAME=smf7c4f3e
+AZURE_AI_PROJECT_NAME=smproj
 ```
 
 Leave `FOUNDRY_PROJECT_ENDPOINT` and `AZURE_AI_PROJECT_ID` empty in that case.
+
+These are deliberately short resource names:
+
+```text
+Foundry account: smf7c4f3e
+Foundry project: smproj
+Decision deployment: dec11
+```
+
+`AZURE_AI_MODEL_DEPLOYMENT_NAME` is the deployment resource name, not necessarily the underlying
+model catalog name. The repository provisions model `gpt-6-luna` version `2026-09-22` under the
+deployment name chosen in `.env`.
 
 To control the shared deployment resource group name, add:
 
@@ -323,15 +352,15 @@ Then verify:
 
 - the selected subscription has model quota/capacity;
 - the Azure AI Search service exists and its endpoint/admin key are correct;
-- both GHCR image workflows have completed on `main`;
+- all three GHCR image workflows have completed on `main`;
 - the GitHub PAT can access `dsanchor/specialist-mesh` Issues;
 - `.env` contains no `your-...` placeholders.
 
 You do **not** need to create these manually:
 
 - Foundry project, when using the new-project flow;
-- `gpt-5.4-mini` or `Microsoft-Decision-1.1` deployments;
-- Container Apps environment or tool Container Apps;
+- `gpt-6-luna` or `dec11` (`Microsoft-Decision-1.1`) deployments;
+- Container Apps environment, tool Container Apps, or chat UI Container App;
 - Tool API key;
 - Foundry connections;
 - Toolboxes;
@@ -358,7 +387,9 @@ The script is designed to be rerunnable. It:
 8. deploys four Toolboxes;
 9. deploys the four specialist Hosted Agents;
 10. deploys the `specialist-mesh` Hosted Agent;
-11. runs one non-mutating smoke test.
+11. deploys the public React chat UI;
+12. grants its Managed Identity `Foundry Agent Consumer` on the project;
+13. runs one non-mutating smoke test.
 
 Useful flags:
 
@@ -374,9 +405,42 @@ Useful flags:
 
 # Deploy without invoking the final smoke test
 ./deploy-azure.sh --skip-smoke-test
+
+# Deploy the agents and APIs without the public chat UI
+./deploy-azure.sh --skip-web
 ```
 
 Flags can be combined. Use `./deploy-azure.sh --help` for the complete list.
+
+### Container Apps regional capacity errors
+
+`ManagedEnvironmentCapacityHeavyUsageError` means Azure cannot create the Container Apps managed
+environment in the selected region. The preceding automatic Log Analytics workspace message is
+not the cause of that error.
+
+Keep `AZURE_LOCATION` unchanged to preserve the provisioned Foundry resources. Set a separate
+Container Apps region in `.env`, for example:
+
+```bash
+TOOLS_AZURE_LOCATION=francecentral
+TOOLS_CONTAINERAPPS_ENV=sm-tools-dev-frc
+```
+
+Choose a new environment name if the previous environment is failed or belongs to another region.
+The script refuses to reuse an environment unless its provisioning state is `Succeeded`; it does
+not delete failed environments or their generated resources. Both tool apps use
+`TOOLS_AZURE_LOCATION`, which defaults to `AZURE_LOCATION`. The resource group remains the same;
+its metadata location does not require every resource to use that region.
+
+The web Container App uses this same managed environment and location. If Foundry provisioning
+already succeeded, resume with:
+
+```bash
+./deploy-azure.sh --skip-provision
+```
+
+Capacity in the alternate region is not guaranteed. The script explicitly keeps the `log-analytics`
+logs destination rather than depending on changing Azure CLI defaults.
 
 ## Mutation policy
 
@@ -394,6 +458,41 @@ Billing, IAM, or GitHub.
 
 The Billing and IAM stores are in memory and reset after a container restart. They exist only for
 synthetic integration testing.
+
+## Public chat UI
+
+The React experience lives in [web/](web/) and follows the Airtable-inspired system in the
+referenced design guide: white editorial canvas, near-black actions, modest type weights, thin
+hairlines, 12px cards, and coral/forest/cream capability surfaces.
+
+Included UX:
+
+- local conversation list and history persistence;
+- starter cards for products, KYC, and procedures;
+- streaming Markdown responses;
+- copy, stop, retry, and clear-local-history controls;
+- responsive navigation and accessible keyboard focus;
+- capability rail for Billing, IAM, Tickets, and Knowledge;
+- explicit public-demo and no-automated-decision messaging.
+
+The BFF keeps `FOUNDRY_PROJECT_ENDPOINT` and Azure tokens server-side. It calls:
+
+```text
+.../agents/specialist-mesh/endpoint/protocols/openai/responses?api-version=v1
+```
+
+and keeps each browser conversation on its own `previous_response_id`.
+
+Run it locally:
+
+```bash
+cd web
+npm install
+npm run dev
+```
+
+That starts React on port 5173 and a mock Foundry BFF on 8080. See [web/README.md](web/README.md)
+for real-Foundry local testing.
 
 ## Local development
 
@@ -453,14 +552,18 @@ SPECIALIST_KIND=billing TOOLBOX_NAME=billing-toolbox uv run python specialist_ma
 ## Knowledge base
 
 The checked-in corpus is in [knowledge/](knowledge/) and is marked as `classification:
-synthetic-demo`. It currently covers:
+synthetic-demo`. It contains only fictitious financial-services content:
 
-- mesh capabilities and routing;
-- Billing operations;
-- IAM operations;
-- ticketing playbook;
-- troubleshooting and HTTP errors;
-- Toolbox security.
+- Cuenta Aurora for retail customers;
+- Depósito Horizonte 12M;
+- Línea Nexo PYME;
+- internal account-opening policy;
+- KYC onboarding for individuals;
+- KYB and ultimate-beneficial-owner review.
+
+All products, entities, rates, limits, and procedures are fictional and not authoritative. The
+Knowledge specialist may explain them and cite sources, but cannot recommend products, grant credit,
+approve KYC, or replace legal/compliance review.
 
 Each Markdown file has frontmatter with:
 
@@ -504,6 +607,10 @@ Container App URL substituted by `azd`.
 - Agent containers receive a Toolbox name, not external API secrets.
 - Search, GitHub, and tool API credentials are stored in Foundry project connections.
 - Container Apps pull tool images from GHCR and store the tool API key as a secret.
+- The public chat Container App uses a Managed Identity; no Azure token is sent to the browser.
+- The chat identity receives only `Foundry Agent Consumer` on the project.
+- Chat ingress is public by request and protected by request-size limits, a rate limiter, Helmet, and
+  explicit timeout/abort behavior. Add Easy Auth, WAF, or a tenant identity layer before production.
 - `ENABLE_SENSITIVE_DATA=false` is the deployment default.
 - The IAM API never returns a password, hash, or temporary password.
 - The tool APIs use one replica so the in-memory demo state remains deterministic.
