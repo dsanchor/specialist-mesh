@@ -602,6 +602,137 @@ button {
   font-style: italic;
 }
 
+.approval-card {
+  overflow: hidden;
+  border: 1px solid #e5c56e;
+  border-radius: 12px;
+  background: #fffdf7;
+}
+
+.approval-heading {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  border-bottom: 1px solid #efe4be;
+  padding: 14px 16px;
+}
+
+.approval-heading strong,
+.approval-heading span {
+  display: block;
+}
+
+.approval-heading strong {
+  color: var(--ink);
+  font-size: 13px;
+}
+
+.approval-heading span {
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.approval-icon {
+  display: inline-flex !important;
+  width: 32px;
+  height: 32px;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9px;
+  background: #f4d35e;
+  color: #42370e !important;
+}
+
+.approval-details {
+  display: grid;
+  gap: 12px;
+  margin: 0;
+  padding: 14px 16px;
+}
+
+.approval-details div {
+  min-width: 0;
+}
+
+.approval-details dt {
+  margin-bottom: 4px;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.approval-details dd {
+  margin: 0;
+  color: var(--ink);
+  font-size: 12px;
+}
+
+.approval-details pre {
+  max-height: 180px;
+  margin: 0;
+  border-radius: 8px;
+  padding: 10px 12px;
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.approval-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  border-top: 1px solid #efe4be;
+  padding: 11px 14px;
+}
+
+.approval-actions button {
+  display: inline-flex;
+  min-height: 34px;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: 0;
+  border-radius: 9px;
+  background: var(--ink);
+  color: #fff;
+  padding: 0 12px;
+  cursor: pointer;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.approval-actions button:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.approval-actions .approval-reject {
+  border: 1px solid var(--hairline);
+  background: #fff;
+  color: var(--body);
+}
+
+.approval-decision {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  border-top: 1px solid #efe4be;
+  padding: 12px 16px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.approval-decision.approved {
+  color: #28763d;
+}
+
+.approval-decision.rejected {
+  color: #a12e27;
+}
+
 .message-actions {
   display: flex;
   gap: 8px;

@@ -47,7 +47,7 @@ Container Apps backend-for-frontend. The browser never receives an Azure credent
 +---------+---------+   +---------+---------+   +---------+---------+
           |                       |                       |
   billing-toolbox           iam-toolbox            ticket-toolbox
-  OpenAPI tool              OpenAPI tool           GitHub MCP
+          Billing MCP               IAM MCP                GitHub MCP
           |                       |
    Billing Container App   IAM Container App
 
@@ -59,8 +59,8 @@ Container Apps backend-for-frontend. The browser never receives an Azure credent
 ```
 
 All five agents are deployed as Hosted Agents with the Responses 2.0 protocol. Tool credentials and
-tool schemas live in four Foundry Toolboxes. The Billing and IAM REST services are Azure Container
-Apps; they are tool backends, not Hosted Agents.
+tool schemas live in four Foundry Toolboxes. The Billing and IAM MCP/REST services are Azure
+Container Apps; they are tool backends, not Hosted Agents.
 
 The chat UI is a separate public Container App. Its system-assigned Managed Identity has only the
 `Foundry Agent Consumer` role at Foundry project scope.
@@ -99,8 +99,8 @@ reasoning. The application applies:
 - `ROUTING_MUTATION_THRESHOLD`;
 - `ALLOW_MUTATING_OPERATIONS`.
 
-Low-confidence, ambiguous, abstaining, or mutation-blocked decisions go to the orchestrator. Model
-scores do not authorize a tool call.
+Low-confidence, ambiguous, abstaining, or policy-blocked decisions go to the orchestrator. Model
+scores do not authorize a tool call or approve a mutation.
 
 ## Context handoff
 
@@ -383,8 +383,8 @@ The script is designed to be rerunnable. It:
 4. creates a `TOOL_API_KEY` if one is not present;
 5. performs health checks against both tool APIs;
 6. creates/updates the Azure AI Search index;
-7. creates Foundry connections for OpenAPI, GitHub MCP, and Search;
-8. deploys four Toolboxes;
+7. creates Foundry connections for Billing MCP, IAM MCP, GitHub MCP, and Search;
+8. deploys and publishes the current version of all four Toolboxes;
 9. deploys the four specialist Hosted Agents;
 10. deploys the `specialist-mesh` Hosted Agent;
 11. deploys the public React chat UI;
@@ -444,17 +444,22 @@ logs destination rather than depending on changing Azure CLI defaults.
 
 ## Mutation policy
 
-Mutating operations are blocked by default:
+The deployment admits write requests but requires a human decision before execution:
 
 ```text
-ALLOW_MUTATING_OPERATIONS=false
+ALLOW_MUTATING_OPERATIONS=true
 ```
 
-This prevents the mesh from delegating create, update, payment, cancel, reset, or ticket operations.
-Set it to `true` only for an explicitly controlled demo. Independently of the mesh decision, each
-specialist has function-invocation middleware that denies known mutating tools before the tool is
-called while the flag is false. A misclassified write request therefore cannot silently reach
-Billing, IAM, or GitHub.
+The Decision router may send a mutating request to Billing, IAM, or Ticketing, but each specialist's
+Toolbox policy marks known mutating tools as `always_require`. Foundry returns an
+`mcp_approval_request`, the mesh persists the bound child-agent session, and the public chat UI shows
+Approve/Reject controls. The tool executes only after Foundry receives a matching
+`mcp_approval_response` in that conversation. Rejecting the request performs no operation.
+
+Reads remain immediate. Sensitive arguments such as tokens and passwords are redacted before
+approval details are sent to the browser. Set `ALLOW_MUTATING_OPERATIONS=false` for a full
+fail-closed deployment: the mesh and function middleware then stop mutations before the approval
+flow.
 
 The Billing and IAM stores are in memory and reset after a container restart. They exist only for
 synthetic integration testing.
@@ -471,6 +476,7 @@ Included UX:
 - starter cards for products, KYC, and procedures;
 - streaming Markdown responses;
 - copy, stop, retry, and clear-local-history controls;
+- human Approve/Reject cards for Billing, IAM, and Ticketing writes;
 - responsive navigation and accessible keyboard focus;
 - capability rail for Billing, IAM, Tickets, and Knowledge;
 - explicit public-demo and no-automated-decision messaging.
@@ -589,17 +595,17 @@ The index contains retrievable `title`, `content`, and `url` fields plus filtera
 classification metadata. The Knowledge agent must cite the returned source and must not invent an
 answer when retrieval is insufficient.
 
-## OpenAPI
+## Tool protocols
 
-FastAPI serves each tool's generated schema at `/openapi.json`. Checked-in `openapi.json` and
-`openapi.yaml` snapshots can be regenerated with:
+Billing and IAM expose authenticated Streamable HTTP MCP servers at `/mcp` and retain their REST
+debug endpoints. The generated REST schema remains available at `/openapi.json`; checked-in
+`openapi.json` and `openapi.yaml` snapshots can be regenerated with:
 
 ```bash
 uv run python scripts/export_tool_openapi.py
 ```
 
-The Foundry Toolboxes contain a deployment-specific copy of the operation schema with the actual
-Container App URL substituted by `azd`.
+The Foundry Toolboxes connect to the deployment-specific MCP URL with a Foundry project connection.
 
 ## Security notes
 
@@ -610,13 +616,15 @@ Container App URL substituted by `azd`.
 - The public chat Container App uses a Managed Identity; no Azure token is sent to the browser.
 - The chat identity receives only `Foundry Agent Consumer` on the project.
 - Chat ingress is public by request and protected by request-size limits, a rate limiter, Helmet, and
-  explicit timeout/abort behavior. Add Easy Auth, WAF, or a tenant identity layer before production.
+  explicit timeout/abort behavior. Approval is bound to the pending Foundry request, but the public
+  demo does not authenticate the human approver. Add Easy Auth, WAF, operator RBAC, and a tenant
+  identity layer before production.
 - `ENABLE_SENSITIVE_DATA=false` is the deployment default.
 - The IAM API never returns a password, hash, or temporary password.
 - The tool APIs use one replica so the in-memory demo state remains deterministic.
 - All Container Apps use `minReplicas=1` and `maxReplicas=1`.
 - Production workloads should use persistent storage, managed identity, private networking, RBAC,
-  idempotency keys, audit storage, and approval workflows for mutations.
+  idempotency keys, durable audit storage, and an authenticated approval identity.
 
 ## Troubleshooting
 
@@ -641,6 +649,6 @@ Common failures:
 | `401` from a tool API | Re-run the script so the Foundry connection and Container App use the same key. |
 | `403` from Foundry | Verify the deployment identity has Foundry User/Consumer access. |
 | Search returns no citations | Verify the index name, Search connection, and ingestion output. |
-| A mutation reports `blocked by deployment policy` | Set `ALLOW_MUTATING_OPERATIONS=true` only if the demo intentionally permits writes. |
+| A mutation reports `blocked by deployment policy` | Set `ALLOW_MUTATING_OPERATIONS=true` to enter the approval flow, or keep it false for fail-closed mode. |
 | Route falls back to orchestrator | Lower or recalibrate thresholds only after evaluating labeled examples. |
 | `invalid_agent_manifest` | Run `azd ai agent doctor --output json`. |

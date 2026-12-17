@@ -19,6 +19,8 @@ Scope
 
 Rules
 - Use the API tools for live operations; do not invent users, roles, or permissions.
+- All mutating operations require explicit human approval before execution.
+- Never describe an approval request as an approved or completed operation.
 - Never request, store, return, log, or repeat a password or password hash.
 - A password reset is an out-of-band workflow result, never a temporary secret.
 - Preserve user IDs, email addresses, account states, roles, permissions, and timestamps.

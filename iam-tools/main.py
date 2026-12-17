@@ -6,13 +6,16 @@ import hmac
 import os
 import secrets
 import threading
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Annotated, Literal
 from uuid import uuid4
 
 import uvicorn
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Response, status
+from fastapi.responses import JSONResponse
 from fastapi.security import APIKeyHeader
+from mcp.server.mcpserver import MCPServer
 from pydantic import BaseModel, Field
 
 
@@ -160,6 +163,22 @@ class IAMStore:
 
 STORE = IAMStore()
 TOOL_API_KEY_HEADER = APIKeyHeader(name="X-Tool-Key", auto_error=False)
+mcp_server = MCPServer(
+    "iam-tools",
+    description="Synthetic read and approved-write IAM operations.",
+)
+mcp_http_app = mcp_server.streamable_http_app(
+    streamable_http_path="/mcp",
+    stateless_http=True,
+    json_response=True,
+    host="0.0.0.0",
+)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    async with mcp_http_app.router.lifespan_context(mcp_http_app):
+        yield
 
 
 async def require_tool_api_key(
@@ -184,6 +203,7 @@ app = FastAPI(
     description="Synthetic IAM operations exposed to Foundry through an OpenAPI toolbox.",
     docs_url=None,
     redoc_url=None,
+    lifespan=lifespan,
 )
 protected = APIRouter(dependencies=[Depends(require_tool_api_key)])
 
@@ -367,15 +387,115 @@ async def revoke_role(user_id: str, role: str) -> dict[str, str | list[str]]:
         }
 
 
+@mcp_server.tool(
+    name="getUser",
+    description="Get a synthetic user profile.",
+)
+async def get_user_tool(user_id: str) -> dict[str, object]:
+    return (await get_user(user_id)).model_dump(mode="json")
+
+
+@mcp_server.tool(
+    name="getUserPermissions",
+    description="Read a synthetic user's effective roles and permissions.",
+)
+async def get_user_permissions_tool(user_id: str) -> dict[str, object]:
+    return (await get_user_permissions(user_id)).model_dump(mode="json")
+
+
+@mcp_server.tool(
+    name="createUser",
+    description="Create a synthetic user. This sensitive write requires approval.",
+)
+async def create_user_tool(
+    user_id: str,
+    email: str,
+    display_name: str,
+) -> dict[str, object]:
+    return (
+        await create_user(
+            CreateUserRequest(
+                user_id=user_id,
+                email=email,
+                display_name=display_name,
+            )
+        )
+    ).model_dump(mode="json")
+
+
+@mcp_server.tool(
+    name="resetPassword",
+    description="Start an out-of-band synthetic password reset after approval.",
+)
+async def reset_password_tool(user_id: str) -> dict[str, object]:
+    return (await reset_password(user_id)).model_dump(mode="json")
+
+
+@mcp_server.tool(
+    name="disableUser",
+    description="Disable a synthetic user. This sensitive write requires approval.",
+)
+async def disable_user_tool(
+    user_id: str,
+    reason: str = "Disabled by administrator",
+) -> dict[str, str]:
+    return await disable_user(
+        user_id,
+        DisableUserRequest(reason=reason),
+    )
+
+
+@mcp_server.tool(
+    name="enableUser",
+    description="Enable a synthetic user. This sensitive write requires approval.",
+)
+async def enable_user_tool(user_id: str) -> dict[str, str]:
+    return await enable_user(user_id)
+
+
+@mcp_server.tool(
+    name="assignRole",
+    description="Assign a synthetic role. This sensitive write requires approval.",
+)
+async def assign_role_tool(user_id: str, role: str) -> dict[str, object]:
+    return dict(await assign_role(user_id, role))
+
+
+@mcp_server.tool(
+    name="revokeRole",
+    description="Revoke a synthetic role. This sensitive write requires approval.",
+)
+async def revoke_role_tool(user_id: str, role: str) -> dict[str, object]:
+    return dict(await revoke_role(user_id, role))
+
+
 app.include_router(protected)
 
 
 @app.middleware("http")
 async def add_correlation_id(request: Request, call_next):
     correlation_id = request.headers.get("X-Correlation-ID") or uuid4().hex
+    if request.url.path == "/mcp":
+        expected = os.environ.get("TOOL_API_KEY", "")
+        provided = request.headers.get("X-Tool-Key")
+        if not expected:
+            return JSONResponse(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                content={"detail": "TOOL_API_KEY is not configured."},
+                headers={"X-Correlation-ID": correlation_id},
+            )
+        if not provided or not hmac.compare_digest(provided, expected):
+            return JSONResponse(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                content={"detail": "Invalid or missing X-Tool-Key."},
+                headers={"X-Correlation-ID": correlation_id},
+            )
     response: Response = await call_next(request)
     response.headers["X-Correlation-ID"] = correlation_id
     return response
+
+
+app.mount("/", mcp_http_app)
 
 
 def _require_user(user_id: str) -> UserRecord:

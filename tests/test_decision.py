@@ -1,6 +1,14 @@
 from types import SimpleNamespace
 
-from agents.decision import DecisionRouter, RoutingPolicy
+import httpx2
+from azure.ai.agentserver.core import (
+    FoundryAgentRequestContext,
+    reset_request_context,
+    set_request_context,
+)
+
+import agents.decision as decision_module
+from agents.decision import DecisionRouter, EntraAsyncTransport, RoutingPolicy
 
 
 class FakeDecisionClient:
@@ -15,6 +23,26 @@ class FakeDecisionClient:
 
     async def aclose(self) -> None:
         self.closed = True
+
+
+def test_decision_router_uses_bounded_rate_limit_retries(monkeypatch):
+    captured = {}
+
+    class FakeClient:
+        def __init__(self, **kwargs) -> None:
+            captured.update(kwargs)
+
+    monkeypatch.setenv("AZURE_FOUNDRY_RESOURCE_ENDPOINT", "https://example.test")
+    monkeypatch.setenv("AZURE_DECISION_DEPLOYMENT_NAME", "decision")
+    monkeypatch.setenv("AZURE_DECISION_TIMEOUT_SECONDS", "45")
+    monkeypatch.setattr(decision_module, "AsyncTypeSafeClient", FakeClient)
+
+    DecisionRouter.from_environment(object())
+
+    retry = captured["retry"]
+    assert retry.max_retries == 5
+    assert retry.respect_retry_after is True
+    assert retry.timeout == 45
 
 
 async def test_decision_router_returns_structured_choice_and_auxiliary_probabilities():
@@ -109,3 +137,46 @@ async def test_mutation_policy_blocks_specialist_execution():
 
     assert final.participant == "orchestrator"
     assert final.fallback_reason == "mutating_operation_blocked"
+
+
+async def test_decision_transport_forwards_only_trusted_platform_call_id(monkeypatch):
+    captured_headers = {}
+
+    class FakeCredential:
+        def get_token(self, scope):
+            return SimpleNamespace(token="test-token")
+
+    async def fake_handle_async_request(self, request):
+        captured_headers.update(request.headers)
+        return httpx2.Response(200, request=request)
+
+    monkeypatch.setattr(
+        httpx2.AsyncHTTPTransport,
+        "handle_async_request",
+        fake_handle_async_request,
+    )
+    transport = EntraAsyncTransport(FakeCredential())
+    token = set_request_context(
+        FoundryAgentRequestContext(
+            call_id="trusted-call-id",
+            user_id="trusted-user-id",
+        )
+    )
+    try:
+        await transport.handle_async_request(
+            httpx2.Request(
+                "GET",
+                "https://example.test",
+                headers={
+                    "x-agent-user-id": "untrusted-user-id",
+                    "x-agent-foundry-call-id": "untrusted-call-id",
+                },
+            )
+        )
+    finally:
+        reset_request_context(token)
+        await transport.aclose()
+
+    assert captured_headers["authorization"] == "Bearer test-token"
+    assert captured_headers["x-agent-foundry-call-id"] == "trusted-call-id"
+    assert "x-agent-user-id" not in captured_headers

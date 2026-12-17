@@ -1,9 +1,10 @@
 # Billing Tools API
 
-FastAPI service for the synthetic Billing Toolbox.
+FastAPI and Streamable HTTP MCP service for the synthetic Billing Toolbox.
 
 The service is deployed by the root [deploy-azure.sh](../deploy-azure.sh) as an Azure Container App.
-It requires `TOOL_API_KEY`; protected requests use the `X-Tool-Key` header.
+It requires `TOOL_API_KEY`; the MCP endpoint and protected REST requests use the `X-Tool-Key`
+header. Foundry calls `/mcp`; REST routes are retained for local testing and health checks.
 
 ## Local run
 
@@ -16,6 +17,7 @@ Endpoints:
 
 ```text
 GET  /health
+POST /mcp
 POST /invoices
 GET  /invoices/{invoice_id}
 POST /invoices/{invoice_id}/cancel

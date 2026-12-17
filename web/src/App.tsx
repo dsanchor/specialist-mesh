@@ -18,7 +18,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 
-import { streamChat } from './chat-api'
+import { streamChat, type ChatRequest } from './chat-api'
 import {
   createChatStore,
   createConversation,
@@ -27,7 +27,12 @@ import {
   saveChatStore,
   titleFromMessage,
 } from './storage'
-import type { ChatConfig, ChatMessage, Conversation } from './types'
+import type {
+  ApprovalRequest,
+  ChatConfig,
+  ChatMessage,
+  Conversation,
+} from './types'
 import './App.css'
 
 const prompts = [
@@ -77,6 +82,8 @@ const capabilities = [
     tone: 'peach',
   },
 ]
+
+type AgentSubmission = Pick<ChatRequest, 'message' | 'approval'>
 
 function LogoMark() {
   return (
@@ -210,7 +217,11 @@ function App() {
   }
 
   const invokeAgent = useCallback(
-    async (message: string, conversationId: string, assistantMessageId: string) => {
+    async (
+      submission: AgentSubmission,
+      conversationId: string,
+      assistantMessageId: string,
+    ) => {
       const controller = new AbortController()
       abortRef.current = controller
       setIsSending(true)
@@ -221,7 +232,7 @@ function App() {
       try {
         await streamChat(
           {
-            message,
+            ...submission,
             clientId: store.clientId,
             conversationId,
             previousResponseId: conversation?.previousResponseId,
@@ -249,6 +260,46 @@ function App() {
                 ...current,
                 previousResponseId: metadata.responseId,
               }))
+            },
+            onApprovalRequest: (approval) => {
+              updateConversation(conversationId, (current) => {
+                const target = current.messages.find(
+                  (item) => item.id === assistantMessageId,
+                )
+                if (
+                  target?.approvalRequest &&
+                  target.approvalRequest.id !== approval.id
+                ) {
+                  return {
+                    ...current,
+                    updatedAt: new Date().toISOString(),
+                    messages: [
+                      ...current.messages,
+                      {
+                        id: crypto.randomUUID(),
+                        role: 'assistant',
+                        content: '',
+                        createdAt: new Date().toISOString(),
+                        status: 'complete',
+                        approvalRequest: approval,
+                      },
+                    ],
+                  }
+                }
+                return {
+                  ...current,
+                  updatedAt: new Date().toISOString(),
+                  messages: current.messages.map((item) =>
+                    item.id === assistantMessageId
+                      ? {
+                          ...item,
+                          approvalRequest: approval,
+                          status: 'complete',
+                        }
+                      : item,
+                  ),
+                }
+              })
             },
           },
         )
@@ -320,7 +371,7 @@ function App() {
         messages: [...current.messages, userMessage, assistantMessage],
       }))
       setInput('')
-      await invokeAgent(message, conversationId, assistantMessage.id)
+      await invokeAgent({ message }, conversationId, assistantMessage.id)
     },
     [activeConversation.id, input, invokeAgent, isSending, updateConversation],
   )
@@ -349,9 +400,58 @@ function App() {
       ),
     }))
     await invokeAgent(
-      userMessage.content,
+      { message: userMessage.content },
       activeConversation.id,
       replacementId,
+    )
+  }
+
+  const resolveApproval = async (
+    message: ChatMessage,
+    approved: boolean,
+  ) => {
+    if (isSending || !message.approvalRequest) return
+
+    const conversationId = activeConversation.id
+    const now = new Date().toISOString()
+    const decisionMessage: ChatMessage = {
+      id: crypto.randomUUID(),
+      role: 'user',
+      content: approved
+        ? 'Aprobación concedida para la operación solicitada.'
+        : 'Aprobación denegada para la operación solicitada.',
+      createdAt: now,
+      status: 'complete',
+    }
+    const assistantMessage: ChatMessage = {
+      id: crypto.randomUUID(),
+      role: 'assistant',
+      content: '',
+      createdAt: now,
+      status: 'streaming',
+    }
+    updateConversation(conversationId, (current) => ({
+      ...current,
+      updatedAt: now,
+      messages: [
+        ...current.messages.map((item) =>
+          item.id === message.id
+            ? { ...item, approvalDecision: approved }
+            : item,
+        ),
+        decisionMessage,
+        assistantMessage,
+      ],
+    }))
+    await invokeAgent(
+      {
+        approval: {
+          requestId: message.approvalRequest.id,
+          approve: approved,
+        },
+      },
+      conversationId,
+      assistantMessage.id,
     )
   }
 
@@ -483,6 +583,10 @@ function App() {
                       copied={copiedMessageId === message.id}
                       onCopy={() => void copyMessage(message)}
                       onRetry={() => void retryAssistantMessage(message.id)}
+                      onApproval={(approved) =>
+                        void resolveApproval(message, approved)
+                      }
+                      approvalBusy={isSending}
                     />
                   ))}
                 </div>
@@ -600,9 +704,18 @@ interface MessageProps {
   copied: boolean
   onCopy: () => void
   onRetry: () => void
+  onApproval: (approved: boolean) => void
+  approvalBusy: boolean
 }
 
-function Message({ message, copied, onCopy, onRetry }: MessageProps) {
+function Message({
+  message,
+  copied,
+  onCopy,
+  onRetry,
+  onApproval,
+  approvalBusy,
+}: MessageProps) {
   const isUser = message.role === 'user'
   return (
     <article className={`message-row ${isUser ? 'from-user' : 'from-agent'}`}>
@@ -620,7 +733,14 @@ function Message({ message, copied, onCopy, onRetry }: MessageProps) {
           </span>
         </div>
         <div className={`message-content ${message.status}`}>
-          {message.content ? (
+          {message.approvalRequest ? (
+            <ApprovalCard
+              request={message.approvalRequest}
+              decision={message.approvalDecision}
+              busy={approvalBusy}
+              onDecision={onApproval}
+            />
+          ) : message.content ? (
             isUser ? (
               <p>{message.content}</p>
             ) : (
@@ -661,6 +781,76 @@ function Message({ message, copied, onCopy, onRetry }: MessageProps) {
         )}
       </div>
     </article>
+  )
+}
+
+interface ApprovalCardProps {
+  request: ApprovalRequest
+  decision?: boolean
+  busy: boolean
+  onDecision: (approved: boolean) => void
+}
+
+function ApprovalCard({
+  request,
+  decision,
+  busy,
+  onDecision,
+}: ApprovalCardProps) {
+  const operationName = request.name.split('___').at(-1) ?? request.name
+  const argumentText =
+    typeof request.arguments === 'string'
+      ? request.arguments
+      : JSON.stringify(request.arguments ?? {}, null, 2)
+
+  return (
+    <section className="approval-card" aria-live="polite">
+      <div className="approval-heading">
+        <span className="approval-icon">
+          <ShieldCheck size={17} />
+        </span>
+        <div>
+          <strong>Aprobación requerida</strong>
+          <span>La operación no se ejecutará hasta que la confirmes.</span>
+        </div>
+      </div>
+
+      <dl className="approval-details">
+        <div>
+          <dt>Operación</dt>
+          <dd>{operationName}</dd>
+        </div>
+        {argumentText && argumentText !== '{}' && (
+          <div>
+            <dt>Parámetros</dt>
+            <dd>
+              <pre>{argumentText}</pre>
+            </dd>
+          </div>
+        )}
+      </dl>
+
+      {decision === undefined ? (
+        <div className="approval-actions">
+          <button
+            className="approval-reject"
+            disabled={busy}
+            onClick={() => onDecision(false)}
+          >
+            Rechazar
+          </button>
+          <button disabled={busy} onClick={() => onDecision(true)}>
+            <Check size={15} />
+            Aprobar operación
+          </button>
+        </div>
+      ) : (
+        <div className={`approval-decision ${decision ? 'approved' : 'rejected'}`}>
+          {decision ? <Check size={15} /> : <X size={15} />}
+          {decision ? 'Aprobación concedida' : 'Aprobación denegada'}
+        </div>
+      )}
+    </section>
   )
 }
 

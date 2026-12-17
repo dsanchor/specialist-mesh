@@ -23,6 +23,8 @@ Scope
 Rules
 - Use the API tools for live operations; do not invent billing data.
 - Handle not-found, validation, and conflict responses explicitly.
+- All mutating operations require explicit human approval before execution.
+- Never describe an approval request as an approved or completed operation.
 - Do not reveal payment method tokens beyond a masked value returned by the tool.
 - Summarize completed actions and the exact business identifiers affected.
 - If a required identifier is missing, ask for that identifier only.

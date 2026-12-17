@@ -8,9 +8,10 @@ from typing import Any, Protocol
 import httpx2
 from azure.core.credentials import TokenCredential
 from azure.identity import DefaultAzureCredential
-from typesafe_sdk import AsyncTypeSafeClient, Choice, Noul
+from typesafe_sdk import AsyncTypeSafeClient, Choice, Noul, RetryPolicy
 
 from .models import DecisionParticipantName, ParticipantName, RoutingDecision
+from .request_context import apply_platform_headers
 
 TOKEN_SCOPE = "https://cognitiveservices.azure.com/.default"
 PARTICIPANT_CRITERIA = {
@@ -85,6 +86,7 @@ class EntraAsyncTransport(httpx2.AsyncHTTPTransport):
             TOKEN_SCOPE,
         )
         request.headers["Authorization"] = f"Bearer {token.token}"
+        apply_platform_headers(request.headers)
         return await super().handle_async_request(request)
 
 
@@ -120,6 +122,14 @@ class DecisionRouter:
             api_key="unused",
             base_url=f"{resource_endpoint.rstrip('/')}/providers/microsoft",
             model=deployment_name,
+            retry=RetryPolicy(
+                max_retries=5,
+                backoff_initial=2.0,
+                backoff_max=10.0,
+                backoff_jitter=0.2,
+                respect_retry_after=True,
+                timeout=timeout,
+            ),
             transport=EntraAsyncTransport(token_credential),
             timeout=timeout,
         )

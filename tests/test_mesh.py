@@ -1,5 +1,16 @@
-from agent_framework import AgentResponse, AgentResponseUpdate, Message, ResponseStream
+from agent_framework import (
+    AgentResponse,
+    AgentResponseUpdate,
+    Content,
+    Message,
+    ResponseStream,
+)
 from agent_framework.foundry import ResponsesHostServer
+from azure.ai.agentserver.core import (
+    FoundryAgentRequestContext,
+    reset_request_context,
+    set_request_context,
+)
 
 import agents.mesh as mesh_module
 from agents.decision import RoutingPolicy
@@ -11,8 +22,10 @@ class FakeRouter:
     def __init__(self, decision: RoutingDecision) -> None:
         self.decision = decision
         self.closed = False
+        self.calls = 0
 
     async def decide(self, state):
+        self.calls += 1
         return self.decision
 
     async def close(self) -> None:
@@ -23,6 +36,7 @@ class FakeAgent:
     def __init__(self, name: str) -> None:
         self.name = name
         self.messages = []
+        self.run_kwargs = []
         self.opened = False
         self.closed = False
 
@@ -35,6 +49,7 @@ class FakeAgent:
 
     def run(self, messages=None, **kwargs):
         self.messages.extend(messages or [])
+        self.run_kwargs.append(dict(kwargs))
 
         async def respond():
             return AgentResponse(
@@ -181,6 +196,143 @@ async def test_mesh_blocks_mutation_before_specialist_call():
     assert not billing.messages
     assert orchestrator.messages[-1].role == "system"
     assert "no external change was performed" in orchestrator.messages[-1].text
+    await mesh.close()
+
+
+async def test_mesh_forwards_trusted_platform_call_id_without_user_id():
+    billing = FakeAgent("billing_specialist")
+    mesh = SpecialistMeshAgent(
+        router=FakeRouter(routing_decision()),
+        policy=RoutingPolicy(),
+        orchestrator=FakeAgent("orchestrator"),
+        specialists={
+            "billing_specialist": billing,
+            "iam_specialist": FakeAgent("iam_specialist"),
+            "ticket_specialist": FakeAgent("ticket_specialist"),
+            "knowledge_specialist": FakeAgent("knowledge_specialist"),
+        },
+    )
+    token = set_request_context(
+        FoundryAgentRequestContext(
+            call_id="trusted-call-id",
+            user_id="trusted-user-id",
+        )
+    )
+    try:
+        await mesh.run(
+            "Get inv_001.",
+            client_kwargs={
+                "extra_headers": {
+                    "traceparent": "00-trace",
+                    "X-Agent-User-Id": "untrusted-user-id",
+                    "X-Agent-Foundry-Call-Id": "untrusted-call-id",
+                }
+            },
+        )
+    finally:
+        reset_request_context(token)
+
+    headers = billing.run_kwargs[-1]["client_kwargs"]["extra_headers"]
+    assert headers == {
+        "traceparent": "00-trace",
+        "x-agent-foundry-call-id": "trusted-call-id",
+    }
+    await mesh.close()
+
+
+async def test_mesh_keeps_local_calls_free_of_platform_identity_headers():
+    billing = FakeAgent("billing_specialist")
+    mesh = SpecialistMeshAgent(
+        router=FakeRouter(routing_decision()),
+        policy=RoutingPolicy(),
+        orchestrator=FakeAgent("orchestrator"),
+        specialists={
+            "billing_specialist": billing,
+            "iam_specialist": FakeAgent("iam_specialist"),
+            "ticket_specialist": FakeAgent("ticket_specialist"),
+            "knowledge_specialist": FakeAgent("knowledge_specialist"),
+        },
+    )
+
+    await mesh.run("Get inv_001.")
+
+    assert billing.run_kwargs[-1]["client_kwargs"] is None
+    await mesh.close()
+
+
+async def test_mesh_resumes_specialist_approval_in_bound_child_session():
+    function_call = Content.from_function_call(
+        "provider-call-id",
+        "billing___cancelInvoice",
+        id="approval-id",
+        arguments={"invoice_id": "inv_001"},
+    )
+    approval_request = Content.from_function_approval_request(
+        "approval-id",
+        function_call,
+    )
+
+    class ApprovalAgent(FakeAgent):
+        def __init__(self) -> None:
+            super().__init__("billing_specialist")
+            self.child_sessions = []
+
+        def run(self, messages=None, **kwargs):
+            self.messages.extend(messages or [])
+            self.run_kwargs.append(dict(kwargs))
+            self.child_sessions.append(kwargs["session"])
+            approval_turn = len(self.child_sessions) == 1
+            final = AgentResponse(
+                messages=[
+                    Message(
+                        "assistant",
+                        [approval_request]
+                        if approval_turn
+                        else ["Invoice inv_001 was not canceled."],
+                        author_name=self.name,
+                    )
+                ]
+            )
+
+            async def updates():
+                yield AgentResponseUpdate(
+                    role="assistant",
+                    contents=final.messages[0].contents,
+                    author_name=self.name,
+                )
+
+            return ResponseStream(updates(), finalizer=lambda _: final)
+
+    router = FakeRouter(routing_decision())
+    billing = ApprovalAgent()
+    mesh = SpecialistMeshAgent(
+        router=router,
+        policy=RoutingPolicy(allow_mutating_operations=True),
+        orchestrator=FakeAgent("orchestrator"),
+        specialists={
+            "billing_specialist": billing,
+            "iam_specialist": FakeAgent("iam_specialist"),
+            "ticket_specialist": FakeAgent("ticket_specialist"),
+            "knowledge_specialist": FakeAgent("knowledge_specialist"),
+        },
+    )
+    session = mesh.create_session()
+
+    pending = await mesh.run("Cancel invoice inv_001.", session=session)
+
+    assert pending.user_input_requests == [approval_request]
+    assert billing.child_sessions[0] is not None
+    assert router.calls == 1
+
+    approved = await mesh.run(
+        Message("user", [approval_request.to_function_approval_response(True)]),
+        session=session,
+    )
+
+    assert approved.text == "Invoice inv_001 was not canceled."
+    assert router.calls == 1
+    assert billing.child_sessions[1].session_id == billing.child_sessions[0].session_id
+    assert "specialist_mesh.pending_approval" not in session.state
     await mesh.close()
 
 

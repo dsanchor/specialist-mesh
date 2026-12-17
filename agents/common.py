@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Collection, Sequence
-from typing import Literal
+from collections.abc import Callable, Collection, Sequence
+from typing import Any, Literal
 
 from agent_framework import (
     Agent,
@@ -41,7 +41,7 @@ def create_toolbox_agent(
     name: str,
     description: str,
     instructions: str,
-    approval_mode: ApprovalMode = "never_require",
+    approval_mode: ApprovalMode | None = None,
     mutating_tools: Collection[str] = (),
 ) -> Agent:
     project_endpoint = _required_environment("FOUNDRY_PROJECT_ENDPOINT")
@@ -63,7 +63,7 @@ def create_toolbox_agent(
     toolbox = FoundryToolbox(
         credential,
         name=toolbox_name,
-        approval_mode=approval_mode,
+        approval_mode=approval_mode or mutation_approval_policy(mutating_tools),
         load_prompts=False,
     )
     return Agent(
@@ -75,6 +75,25 @@ def create_toolbox_agent(
         middleware=middleware,
         default_options={"store": False},
     )
+
+
+def mutation_approval_policy(
+    mutating_tools: Collection[str],
+) -> Callable[[Any], ApprovalMode]:
+    names = frozenset(name.casefold() for name in mutating_tools)
+
+    def resolve(item: Any) -> ApprovalMode:
+        tool_name = getattr(item, "name", "")
+        if not isinstance(tool_name, str):
+            return "never_require"
+        normalized_name = tool_name.casefold().rsplit("___", 1)[-1]
+        return (
+            "always_require"
+            if any(name in normalized_name for name in names)
+            else "never_require"
+        )
+
+    return resolve
 
 
 def _required_environment(name: str) -> str:

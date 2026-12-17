@@ -3,13 +3,16 @@ from __future__ import annotations
 import hmac
 import os
 import threading
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Annotated, Literal
 from uuid import uuid4
 
 import uvicorn
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request, Response, status
+from fastapi.responses import JSONResponse
 from fastapi.security import APIKeyHeader
+from mcp.server.mcpserver import MCPServer
 from pydantic import BaseModel, Field
 
 
@@ -213,6 +216,22 @@ class BillingStore:
 
 STORE = BillingStore()
 TOOL_API_KEY_HEADER = APIKeyHeader(name="X-Tool-Key", auto_error=False)
+mcp_server = MCPServer(
+    "billing-tools",
+    description="Synthetic read and approved-write Billing operations.",
+)
+mcp_http_app = mcp_server.streamable_http_app(
+    streamable_http_path="/mcp",
+    stateless_http=True,
+    json_response=True,
+    host="0.0.0.0",
+)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    async with mcp_http_app.router.lifespan_context(mcp_http_app):
+        yield
 
 
 async def require_tool_api_key(
@@ -237,6 +256,7 @@ app = FastAPI(
     description="Synthetic billing operations exposed to Foundry through an OpenAPI toolbox.",
     docs_url=None,
     redoc_url=None,
+    lifespan=lifespan,
 )
 protected = APIRouter(dependencies=[Depends(require_tool_api_key)])
 
@@ -491,15 +511,183 @@ async def get_billing_history(
         )
 
 
+@mcp_server.tool(
+    name="getInvoice",
+    description="Get a synthetic invoice by invoice ID.",
+)
+async def get_invoice_tool(invoice_id: str) -> dict[str, object]:
+    return (await get_invoice(invoice_id)).model_dump(mode="json")
+
+
+@mcp_server.tool(
+    name="listInvoices",
+    description="List synthetic invoices for a customer.",
+)
+async def list_invoices_tool(
+    customer_id: str,
+    status: str | None = None,
+) -> dict[str, object]:
+    return (await list_invoices(customer_id, status)).model_dump(mode="json")
+
+
+@mcp_server.tool(
+    name="getAccountBalance",
+    description="Read a synthetic customer balance.",
+)
+async def get_account_balance_tool(customer_id: str) -> dict[str, object]:
+    return (await get_account_balance(customer_id)).model_dump(mode="json")
+
+
+@mcp_server.tool(
+    name="getBillingHistory",
+    description="Read recent synthetic billing history.",
+)
+async def get_billing_history_tool(
+    customer_id: str,
+    limit: int = 20,
+) -> dict[str, object]:
+    return (await get_billing_history(customer_id, limit)).model_dump(mode="json")
+
+
+@mcp_server.tool(
+    name="createInvoice",
+    description="Create a synthetic invoice. This sensitive write requires approval.",
+)
+async def create_invoice_tool(
+    customer_id: str,
+    amount: float,
+    currency: str = "USD",
+    due_date: str | None = None,
+    description: str = "",
+) -> dict[str, object]:
+    return (
+        await create_invoice(
+            CreateInvoiceRequest(
+                customer_id=customer_id,
+                amount=amount,
+                currency=currency,
+                due_date=due_date,
+                description=description,
+            )
+        )
+    ).model_dump(mode="json")
+
+
+@mcp_server.tool(
+    name="cancelInvoice",
+    description="Cancel an open synthetic invoice. This sensitive write requires approval.",
+)
+async def cancel_invoice_tool(
+    invoice_id: str,
+    reason: str = "Canceled by request",
+) -> dict[str, object]:
+    return (
+        await cancel_invoice(
+            invoice_id,
+            CancelInvoiceRequest(reason=reason),
+        )
+    ).model_dump(mode="json")
+
+
+@mcp_server.tool(
+    name="updateBillingAddress",
+    description="Update a synthetic billing address. This sensitive write requires approval.",
+)
+async def update_billing_address_tool(
+    customer_id: str,
+    billing_address: str,
+) -> dict[str, str]:
+    return await update_billing_address(
+        customer_id,
+        UpdateBillingAddressRequest(billing_address=billing_address),
+    )
+
+
+@mcp_server.tool(
+    name="applyPayment",
+    description="Apply a synthetic payment. This sensitive write requires approval.",
+)
+async def apply_payment_tool(
+    customer_id: str,
+    amount: float,
+    payment_reference: str,
+) -> dict[str, str | float]:
+    return await apply_payment(
+        customer_id,
+        ApplyPaymentRequest(
+            amount=amount,
+            payment_reference=payment_reference,
+        ),
+    )
+
+
+@mcp_server.tool(
+    name="generateStatement",
+    description="Generate a synthetic billing statement.",
+)
+async def generate_statement_tool(
+    customer_id: str,
+    period_start: str | None = None,
+    period_end: str | None = None,
+) -> dict[str, object]:
+    return (
+        await generate_statement(
+            customer_id,
+            GenerateStatementRequest(
+                period_start=period_start,
+                period_end=period_end,
+            ),
+        )
+    ).model_dump(mode="json")
+
+
+@mcp_server.tool(
+    name="updatePaymentMethod",
+    description="Replace a synthetic payment method. This sensitive write requires approval.",
+)
+async def update_payment_method_tool(
+    customer_id: str,
+    payment_method_token: str,
+    payment_method_type: str = "card",
+) -> dict[str, object]:
+    return (
+        await update_payment_method(
+            customer_id,
+            UpdatePaymentMethodRequest(
+                payment_method_token=payment_method_token,
+                payment_method_type=payment_method_type,
+            ),
+        )
+    ).model_dump(mode="json")
+
+
 app.include_router(protected)
 
 
 @app.middleware("http")
 async def add_correlation_id(request: Request, call_next):
     correlation_id = request.headers.get("X-Correlation-ID") or uuid4().hex
+    if request.url.path == "/mcp":
+        expected = os.environ.get("TOOL_API_KEY", "")
+        provided = request.headers.get("X-Tool-Key")
+        if not expected:
+            return JSONResponse(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                content={"detail": "TOOL_API_KEY is not configured."},
+                headers={"X-Correlation-ID": correlation_id},
+            )
+        if not provided or not hmac.compare_digest(provided, expected):
+            return JSONResponse(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                content={"detail": "Invalid or missing X-Tool-Key."},
+                headers={"X-Correlation-ID": correlation_id},
+            )
     response: Response = await call_next(request)
     response.headers["X-Correlation-ID"] = correlation_id
     return response
+
+
+app.mount("/", mcp_http_app)
 
 
 if __name__ == "__main__":

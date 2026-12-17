@@ -59,6 +59,49 @@ export function extractResponseMetadata(event) {
   return {}
 }
 
+export function extractApprovalRequest(event) {
+  if (!event?.data || typeof event.data !== 'object') {
+    return null
+  }
+  const item = event.data.item
+  if (item?.type !== 'mcp_approval_request' || typeof item.id !== 'string') {
+    return null
+  }
+
+  let args = item.arguments
+  if (typeof args === 'string') {
+    try {
+      args = JSON.parse(args)
+    } catch {
+      // Preserve the original argument text when the platform supplied a non-JSON string.
+    }
+  }
+  return {
+    id: item.id,
+    serverLabel: item.server_label,
+    name: item.name,
+    arguments: redactApprovalArguments(args),
+  }
+}
+
+function redactApprovalArguments(value, key = '') {
+  if (typeof key === 'string' && /password|secret|token|authorization/i.test(key)) {
+    return '[redactado]'
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => redactApprovalArguments(item))
+  }
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.entries(value).map(([name, item]) => [
+        name,
+        redactApprovalArguments(item, name),
+      ]),
+    )
+  }
+  return value
+}
+
 export function extractCompletedText(payload) {
   if (typeof payload?.output_text === 'string') {
     return payload.output_text

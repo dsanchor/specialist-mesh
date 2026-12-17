@@ -1,6 +1,7 @@
 import { DefaultAzureCredential } from '@azure/identity'
 
 import {
+  extractApprovalRequest,
   extractCompletedText,
   extractDelta,
   extractResponseMetadata,
@@ -25,11 +26,13 @@ export class FoundryClient {
 
   async stream({
     input,
+    approvalResponse,
     previousResponseId,
     safetyIdentifier,
     signal,
     onDelta,
     onMetadata,
+    onApprovalRequest,
   }) {
     const timeoutSignal = AbortSignal.timeout(this.requestTimeoutMs)
     const requestSignal = signal
@@ -41,7 +44,13 @@ export class FoundryClient {
     }
 
     const body = {
-      input,
+      input: approvalResponse
+        ? [{
+            type: 'mcp_approval_response',
+            approval_request_id: approvalResponse.requestId,
+            approve: approvalResponse.approve,
+          }]
+        : input,
       stream: true,
       safety_identifier: safetyIdentifier,
       ...(previousResponseId ? { previous_response_id: previousResponseId } : {}),
@@ -65,6 +74,12 @@ export class FoundryClient {
     const contentType = response.headers.get('content-type') || ''
     if (!contentType.includes('text/event-stream')) {
       const payload = await response.json()
+      for (const item of payload.output ?? []) {
+        const approval = extractApprovalRequest({ data: { item } })
+        if (approval) {
+          onApprovalRequest?.(approval)
+        }
+      }
       onDelta(extractCompletedText(payload))
       onMetadata({
         responseId: payload.id,
@@ -78,6 +93,7 @@ export class FoundryClient {
     let buffer = ''
     let text = ''
     let metadata = {}
+    const approvalIds = new Set()
 
     for await (const chunk of response.body) {
       buffer += decoder.decode(chunk, { stream: true })
@@ -89,6 +105,11 @@ export class FoundryClient {
           continue
         }
         const event = parseSseEvent(block)
+        const approval = extractApprovalRequest(event)
+        if (approval && !approvalIds.has(approval.id)) {
+          approvalIds.add(approval.id)
+          onApprovalRequest?.(approval)
+        }
         const delta = extractDelta(event)
         if (delta) {
           text += delta

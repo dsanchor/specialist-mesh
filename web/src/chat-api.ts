@@ -1,7 +1,11 @@
-import type { ChatMetadata } from './types'
+import type { ApprovalRequest, ChatMetadata } from './types'
 
-interface ChatRequest {
-  message: string
+export interface ChatRequest {
+  message?: string
+  approval?: {
+    requestId: string
+    approve: boolean
+  }
   clientId: string
   conversationId: string
   previousResponseId?: string
@@ -10,6 +14,7 @@ interface ChatRequest {
 interface StreamCallbacks {
   onDelta: (delta: string) => void
   onMetadata: (metadata: ChatMetadata) => void
+  onApprovalRequest?: (approval: ApprovalRequest) => void
 }
 
 function parseSseBlocks(buffer: string) {
@@ -69,6 +74,8 @@ export async function streamChat(
       callbacks.onDelta(parsed.data.text ?? '')
     } else if (parsed.event === 'metadata') {
       callbacks.onMetadata(parsed.data as ChatMetadata)
+    } else if (parsed.event === 'approval') {
+      callbacks.onApprovalRequest?.(parsed.data as ApprovalRequest)
     } else if (parsed.event === 'error') {
       throw new Error(parsed.data.message || 'The agent request failed.')
     }

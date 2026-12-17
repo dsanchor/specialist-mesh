@@ -11,11 +11,18 @@ import { readConfig, resolveAgentEndpoint } from './config.mjs'
 import { FoundryClient, FoundryRequestError, streamMockResponse } from './foundry.mjs'
 
 const chatRequestSchema = z.object({
-  message: z.string().trim().min(1).max(12_000),
+  message: z.string().trim().min(1).max(12_000).optional(),
+  approval: z.object({
+    requestId: z.string().min(1).max(256),
+    approve: z.boolean(),
+  }).optional(),
   previousResponseId: z.string().max(256).optional().nullable(),
   conversationId: z.string().uuid(),
   clientId: z.string().min(8).max(128),
-})
+}).refine(
+  ({ message, approval }) => Number(Boolean(message)) + Number(Boolean(approval)) === 1,
+  { message: 'Supply exactly one message or approval decision.' },
+)
 
 function writeSse(response, event, data) {
   response.write(`event: ${event}\n`)
@@ -121,11 +128,14 @@ export function createApp({
     const emitMetadata = (metadata) => {
       writeSse(response, 'metadata', metadata)
     }
+    const emitApproval = (approval) => {
+      writeSse(response, 'approval', approval)
+    }
 
     try {
       if (config.mockAgent) {
         await streamMockResponse({
-          input: parsed.data.message,
+          input: parsed.data.message || '',
           signal: abortController.signal,
           onDelta: emitDelta,
           onMetadata: emitMetadata,
@@ -136,13 +146,26 @@ export function createApp({
           .update(parsed.data.clientId)
           .digest('hex')
           .slice(0, 32)
+        if (parsed.data.approval) {
+          console.info('Human approval decision received', {
+            approvalRequestId: parsed.data.approval.requestId,
+            approved: parsed.data.approval.approve,
+          })
+        }
         await configuredFoundryClient.stream({
           input: parsed.data.message,
+          approvalResponse: parsed.data.approval
+            ? {
+                requestId: parsed.data.approval.requestId,
+                approve: parsed.data.approval.approve,
+              }
+            : undefined,
           previousResponseId: parsed.data.previousResponseId || undefined,
           safetyIdentifier,
           signal: abortController.signal,
           onDelta: emitDelta,
           onMetadata: emitMetadata,
+          onApprovalRequest: emitApproval,
         })
       }
       writeSse(response, 'done', {})

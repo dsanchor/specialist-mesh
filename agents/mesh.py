@@ -29,9 +29,11 @@ from .context import (
 )
 from .decision import DecisionRouter, RoutingPolicy
 from .models import ParticipantName, RoutingDecision
+from .request_context import platform_client_kwargs
 
 logger = logging.getLogger(__name__)
 HISTORY_STATE_KEY = "specialist_mesh.conversation"
+PENDING_APPROVAL_STATE_KEY = "specialist_mesh.pending_approval"
 
 
 ORCHESTRATOR_INSTRUCTIONS = """
@@ -137,6 +139,7 @@ class SpecialistMeshAgent(BaseAgent):
                 target_messages,
                 target_session,
                 conversation_messages,
+                participant,
             ) = await self._prepare_target(
                 normalized,
                 session=session,
@@ -147,6 +150,12 @@ class SpecialistMeshAgent(BaseAgent):
                 target_session,
                 function_invocation_kwargs=function_invocation_kwargs,
                 client_kwargs=client_kwargs,
+            )
+            self._update_pending_approval(
+                session,
+                participant,
+                target_session,
+                response,
             )
             self._persist_history(
                 session,
@@ -179,16 +188,25 @@ class SpecialistMeshAgent(BaseAgent):
         function_invocation_kwargs: Mapping[str, Any] | None,
         client_kwargs: Mapping[str, Any] | None,
     ) -> AgentResponse:
-        target, target_messages, target_session, conversation_messages = await self._prepare_target(
-            messages,
-            session=session,
-        )
+        (
+            target,
+            target_messages,
+            target_session,
+            conversation_messages,
+            participant,
+        ) = await self._prepare_target(messages, session=session)
         response = await self._invoke_target_buffered(
             target,
             target_messages,
             target_session,
             function_invocation_kwargs=function_invocation_kwargs,
             client_kwargs=client_kwargs,
+        )
+        self._update_pending_approval(
+            session,
+            participant,
+            target_session,
+            response,
         )
         self._persist_history(session, conversation_messages, response.messages)
         return response
@@ -202,12 +220,13 @@ class SpecialistMeshAgent(BaseAgent):
         function_invocation_kwargs: Mapping[str, Any] | None,
         client_kwargs: Mapping[str, Any] | None,
     ) -> AgentResponse:
+        effective_client_kwargs = platform_client_kwargs(client_kwargs)
         stream = target.run(
             messages=messages,
             stream=True,
             session=session,
             function_invocation_kwargs=function_invocation_kwargs,
-            client_kwargs=client_kwargs,
+            client_kwargs=effective_client_kwargs,
         )
         streamed_text = []
         async for update in stream:
@@ -228,9 +247,34 @@ class SpecialistMeshAgent(BaseAgent):
         messages: list[Message],
         *,
         session: AgentSession | None,
-    ) -> tuple[Any, list[Message], AgentSession | None, list[Message]]:
+    ) -> tuple[Any, list[Message], AgentSession | None, list[Message], ParticipantName]:
         await self.open()
         conversation_messages = [*self._load_history(session), *messages]
+        approval_responses = [
+            content
+            for message in messages
+            for content in message.contents
+            if content.type == "function_approval_response"
+        ]
+        pending_approval = self._load_pending_approval(session)
+        if approval_responses:
+            if pending_approval is None:
+                raise ValueError("The approval response does not match a pending operation.")
+            participant, target_session = pending_approval
+            if participant == "orchestrator":
+                raise ValueError("The orchestrator cannot resume a specialist approval.")
+            return (
+                self._specialists[participant],
+                messages,
+                target_session,
+                conversation_messages,
+                participant,
+            )
+        if pending_approval is not None:
+            raise ValueError(
+                "Approve or reject the pending operation before starting another request."
+            )
+
         decision = self._policy.apply(
             await self._router.decide(
                 build_decision_state(
@@ -258,7 +302,13 @@ class SpecialistMeshAgent(BaseAgent):
                 *conversation_messages[-self._max_context_messages :],
                 control_message,
             ]
-            return self._orchestrator, target_messages, session, conversation_messages
+            return (
+                self._orchestrator,
+                target_messages,
+                session,
+                conversation_messages,
+                "orchestrator",
+            )
 
         specialist = self._specialists[decision.participant]
         envelope = build_handoff_envelope(
@@ -267,7 +317,13 @@ class SpecialistMeshAgent(BaseAgent):
             correlation_id=uuid4().hex,
             max_context_messages=min(self._max_context_messages, 3),
         )
-        return specialist, [handoff_message(envelope)], None, conversation_messages
+        return (
+            specialist,
+            [handoff_message(envelope)],
+            AgentSession(),
+            conversation_messages,
+            decision.participant,
+        )
 
     @staticmethod
     def _load_history(session: AgentSession | None) -> list[Message]:
@@ -313,6 +369,57 @@ class SpecialistMeshAgent(BaseAgent):
             if message.role in {"user", "assistant"} and message.text.strip()
         ][-12:]
 
+    @staticmethod
+    def _load_pending_approval(
+        session: AgentSession | None,
+    ) -> tuple[ParticipantName, AgentSession] | None:
+        if session is None:
+            return None
+        stored = session.state.get(PENDING_APPROVAL_STATE_KEY)
+        if stored is None:
+            return None
+        if not isinstance(stored, dict):
+            raise ValueError("Stored Specialist Mesh approval state is invalid.")
+        participant = stored.get("participant")
+        serialized_session = stored.get("session")
+        if participant not in {
+            "orchestrator",
+            "billing_specialist",
+            "iam_specialist",
+            "ticket_specialist",
+            "knowledge_specialist",
+        } or not isinstance(serialized_session, dict):
+            raise ValueError("Stored Specialist Mesh approval state is invalid.")
+        try:
+            target_session = AgentSession.from_dict(serialized_session)
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError("Stored Specialist Mesh approval session is invalid.") from exc
+        return participant, target_session
+
+    @staticmethod
+    def _update_pending_approval(
+        session: AgentSession | None,
+        participant: ParticipantName,
+        target_session: AgentSession | None,
+        response: AgentResponse,
+    ) -> None:
+        if session is None:
+            return
+        approval_requests = [
+            request
+            for request in response.user_input_requests
+            if request.type == "function_approval_request"
+        ]
+        if approval_requests:
+            if participant == "orchestrator" or target_session is None:
+                raise ValueError("The approval request is not bound to a specialist session.")
+            session.state[PENDING_APPROVAL_STATE_KEY] = {
+                "participant": participant,
+                "session": target_session.to_dict(),
+            }
+            return
+        session.state.pop(PENDING_APPROVAL_STATE_KEY, None)
+
 
 def _orchestrator_control_message(decision: RoutingDecision) -> Message:
     details = {
@@ -355,6 +462,28 @@ def _publishable_response(
     *,
     text: str | None = None,
 ) -> AgentResponse:
+    approval_requests = [
+        request
+        for request in response.user_input_requests
+        if request.type == "function_approval_request"
+    ]
+    if approval_requests:
+        contents = approval_requests
+        return AgentResponse(
+            messages=[
+                Message(
+                    role="assistant",
+                    contents=contents,
+                    author_name=author_name or "specialist-mesh",
+                )
+            ],
+            response_id=response.response_id,
+            agent_id=response.agent_id,
+            created_at=response.created_at,
+            finish_reason=response.finish_reason,
+            usage_details=response.usage_details,
+        )
+
     text = (text or response.text).strip()
     if not text:
         raise RuntimeError("The selected agent completed without user-facing text.")

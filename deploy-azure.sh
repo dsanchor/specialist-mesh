@@ -169,7 +169,7 @@ azd_foundry env set ROUTING_MAX_CONTEXT_MESSAGES \
 azd_foundry env set AZURE_DECISION_TIMEOUT_SECONDS \
   "${AZURE_DECISION_TIMEOUT_SECONDS:-30}"
 azd_foundry env set ALLOW_MUTATING_OPERATIONS \
-  "${ALLOW_MUTATING_OPERATIONS:-false}"
+  "${ALLOW_MUTATING_OPERATIONS:-true}"
 
 if [[ -n "${FOUNDRY_PROJECT_ENDPOINT:-}" ]]; then
   require_value AZURE_AI_PROJECT_ID
@@ -346,7 +346,7 @@ fi
 
 log "Creating or refreshing Foundry project connections."
 azd_foundry ai connection create billing-api-connection \
-  --kind custom-keys \
+  --kind remote-tool \
   --target "$BILLING_TOOLS_URL" \
   --auth-type custom-keys \
   --custom-key "X-Tool-Key=${TOOL_API_KEY}" \
@@ -355,7 +355,7 @@ azd_foundry ai connection create billing-api-connection \
   --no-prompt \
   --output json >/dev/null
 azd_foundry ai connection create iam-api-connection \
-  --kind custom-keys \
+  --kind remote-tool \
   --target "$IAM_TOOLS_URL" \
   --auth-type custom-keys \
   --custom-key "X-Tool-Key=${TOOL_API_KEY}" \
@@ -389,6 +389,14 @@ azd_foundry ai connection create knowledge-search-connection \
 log "Deploying Toolboxes."
 for service in billing-toolbox iam-toolbox ticket-toolbox knowledge-toolbox; do
   azd_foundry deploy "$service" --no-prompt
+  toolbox_version="$(
+    azd_foundry ai toolbox versions list "$service" --output json \
+      | python3.13 -c \
+        'import json,sys; versions=json.load(sys.stdin).get("versions", []); print(max((item["version"] for item in versions), key=int, default=""))'
+  )"
+  [[ -n "$toolbox_version" ]] || \
+    fail "Could not determine the deployed version for $service."
+  azd_foundry ai toolbox publish "$service" "$toolbox_version" --no-prompt
 done
 
 log "Deploying specialist Hosted Agents."

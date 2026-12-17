@@ -49,4 +49,42 @@ describe('chat BFF', () => {
     expect(response.text).toContain('event: metadata')
     expect(response.text).toContain('event: done')
   })
+
+  it('forwards a human approval decision to Foundry', async () => {
+    let received
+    const foundryClient = {
+      stream: async (options) => {
+        received = options
+        options.onMetadata({ responseId: 'response_approved', completed: true })
+      },
+    }
+    const response = await request(
+      createApp({
+        config: { ...mockConfig, mockAgent: false },
+        foundryClient,
+      }),
+    )
+      .post('/api/chat')
+      .buffer(true)
+      .set('Accept', 'text/event-stream')
+      .send({
+        approval: {
+          requestId: 'mcpr_123',
+          approve: true,
+        },
+        previousResponseId: 'response_pending',
+        clientId: 'browser-client-123',
+        conversationId: crypto.randomUUID(),
+      })
+
+    expect(response.status).toBe(200)
+    expect(received).toMatchObject({
+      approvalResponse: {
+        requestId: 'mcpr_123',
+        approve: true,
+      },
+      previousResponseId: 'response_pending',
+    })
+    expect(response.text).toContain('event: done')
+  })
 })
