@@ -379,7 +379,9 @@ def _create_foundry_specialist(
     fallback_name: str,
 ) -> FoundryAgent:
     name = os.environ.get(f"{prefix}_AGENT_NAME", fallback_name).strip()
-    version = os.environ.get(f"{prefix}_AGENT_VERSION", "").strip() or None
+    # Foundry injects FOUNDRY_AGENT_VERSION for the hosting mesh itself. Passing an
+    # explicit empty string prevents each child agent from inheriting that value.
+    version = os.environ.get(f"{prefix}_AGENT_VERSION", "").strip()
     return FoundryAgent(
         project_endpoint=project_endpoint,
         agent_name=name,

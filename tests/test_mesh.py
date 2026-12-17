@@ -1,8 +1,9 @@
 from agent_framework import AgentResponse, AgentResponseUpdate, Message, ResponseStream
 from agent_framework.foundry import ResponsesHostServer
 
+import agents.mesh as mesh_module
 from agents.decision import RoutingPolicy
-from agents.mesh import SpecialistMeshAgent
+from agents.mesh import SpecialistMeshAgent, _create_foundry_specialist
 from agents.models import RoutingDecision
 
 
@@ -88,6 +89,48 @@ def routing_decision(
         needs_clarification=0.01,
         changes_external_state=mutation,
     )
+
+
+def test_specialist_does_not_inherit_host_agent_version(monkeypatch):
+    captured = {}
+
+    class FakeFoundryAgent:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+
+    monkeypatch.setenv("FOUNDRY_AGENT_VERSION", "2")
+    monkeypatch.delenv("KNOWLEDGE_BASE_AGENT_VERSION", raising=False)
+    monkeypatch.setattr(mesh_module, "FoundryAgent", FakeFoundryAgent)
+
+    _create_foundry_specialist(
+        "https://example.services.ai.azure.com/api/projects/example",
+        object(),
+        prefix="KNOWLEDGE_BASE",
+        fallback_name="knowledge-agent",
+    )
+
+    assert captured["agent_version"] == ""
+
+
+def test_specialist_can_pin_an_explicit_version(monkeypatch):
+    captured = {}
+
+    class FakeFoundryAgent:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+
+    monkeypatch.setenv("FOUNDRY_AGENT_VERSION", "2")
+    monkeypatch.setenv("KNOWLEDGE_BASE_AGENT_VERSION", "1")
+    monkeypatch.setattr(mesh_module, "FoundryAgent", FakeFoundryAgent)
+
+    _create_foundry_specialist(
+        "https://example.services.ai.azure.com/api/projects/example",
+        object(),
+        prefix="KNOWLEDGE_BASE",
+        fallback_name="knowledge-agent",
+    )
+
+    assert captured["agent_version"] == "1"
 
 
 async def test_mesh_calls_only_selected_specialist_with_handoff():
