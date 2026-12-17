@@ -347,7 +347,7 @@ fi
 log "Creating or refreshing Foundry project connections."
 azd_foundry ai connection create billing-api-connection \
   --kind remote-tool \
-  --target "$BILLING_TOOLS_URL" \
+  --target "${BILLING_TOOLS_URL%/}/mcp" \
   --auth-type custom-keys \
   --custom-key "X-Tool-Key=${TOOL_API_KEY}" \
   --project-endpoint "$FOUNDRY_PROJECT_ENDPOINT" \
@@ -356,7 +356,7 @@ azd_foundry ai connection create billing-api-connection \
   --output json >/dev/null
 azd_foundry ai connection create iam-api-connection \
   --kind remote-tool \
-  --target "$IAM_TOOLS_URL" \
+  --target "${IAM_TOOLS_URL%/}/mcp" \
   --auth-type custom-keys \
   --custom-key "X-Tool-Key=${TOOL_API_KEY}" \
   --project-endpoint "$FOUNDRY_PROJECT_ENDPOINT" \

@@ -6,8 +6,13 @@ from typing import Any, Literal
 
 from agent_framework import (
     Agent,
+    AgentContext,
+    AgentMiddleware,
+    AgentResponse,
+    AgentResponseUpdate,
     FunctionInvocationContext,
     FunctionMiddleware,
+    Message,
     MiddlewareTermination,
 )
 from agent_framework.foundry import FoundryChatClient, FoundryToolbox
@@ -35,6 +40,23 @@ class MutationPolicyMiddleware(FunctionMiddleware):
         await call_next()
 
 
+class LocalToolApprovalMiddleware(AgentMiddleware):
+    async def process(
+        self,
+        context: AgentContext,
+        call_next,
+    ) -> None:
+        _normalize_approval_messages(context.messages)
+        if context.session is not None:
+            _normalize_approval_state(context.session.state)
+        if context.stream:
+            context.stream_update_transforms.append(_normalize_approval_update)
+            context.stream_result_transforms.append(_normalize_approval_response)
+        await call_next()
+        if not context.stream and isinstance(context.result, AgentResponse):
+            context.result = _normalize_approval_response(context.result)
+
+
 def create_toolbox_agent(
     *,
     credential: TokenCredential,
@@ -53,12 +75,14 @@ def create_toolbox_agent(
         model=model,
         credential=credential,
     )
-    middleware = None
+    middleware: list[Any] = []
+    if mutating_tools:
+        middleware.append(LocalToolApprovalMiddleware())
     if mutating_tools and not _environment_flag(
         "ALLOW_MUTATING_OPERATIONS",
         default=False,
     ):
-        middleware = [MutationPolicyMiddleware(tuple(mutating_tools))]
+        middleware.append(MutationPolicyMiddleware(tuple(mutating_tools)))
 
     toolbox = FoundryToolbox(
         credential,
@@ -72,7 +96,7 @@ def create_toolbox_agent(
         description=description,
         instructions=instructions,
         tools=toolbox,
-        middleware=middleware,
+        middleware=middleware or None,
         default_options={"store": False},
     )
 
@@ -94,6 +118,53 @@ def mutation_approval_policy(
         )
 
     return resolve
+
+
+def _normalize_approval_update(update: AgentResponseUpdate) -> AgentResponseUpdate:
+    for content in update.contents:
+        _normalize_approval_content(content)
+    return update
+
+
+def _normalize_approval_response(response: AgentResponse) -> AgentResponse:
+    _normalize_approval_messages(response.messages)
+    return response
+
+
+def _normalize_approval_messages(messages: Sequence[Message]) -> None:
+    for message in messages:
+        for content in message.contents:
+            _normalize_approval_content(content)
+
+
+def _normalize_approval_state(value: Any) -> None:
+    if isinstance(value, Message):
+        _normalize_approval_messages([value])
+        return
+    if isinstance(value, dict):
+        for item in value.values():
+            _normalize_approval_state(item)
+        return
+    if isinstance(value, (list, tuple)):
+        for item in value:
+            _normalize_approval_state(item)
+        return
+    if hasattr(value, "contents"):
+        _normalize_approval_messages(value.contents)
+        return
+    if hasattr(value, "type"):
+        _normalize_approval_content(value)
+
+
+def _normalize_approval_content(content: Any) -> None:
+    if content.type not in {
+        "function_approval_request",
+        "function_approval_response",
+    }:
+        return
+    function_call = content.function_call
+    if function_call is not None:
+        function_call.hosted = False
 
 
 def _required_environment(name: str) -> str:
