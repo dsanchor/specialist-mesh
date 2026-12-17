@@ -147,6 +147,7 @@ class SpecialistMeshAgent(BaseAgent):
                 function_invocation_kwargs=function_invocation_kwargs,
                 client_kwargs=client_kwargs,
             )
+            response = _publishable_response(response, target.name)
             self._persist_history(
                 session,
                 conversation_messages,
@@ -188,6 +189,7 @@ class SpecialistMeshAgent(BaseAgent):
             function_invocation_kwargs=function_invocation_kwargs,
             client_kwargs=client_kwargs,
         )
+        response = _publishable_response(response, target.name)
         self._persist_history(session, conversation_messages, response.messages)
         return response
 
@@ -314,6 +316,26 @@ def _orchestrator_control_message(decision: RoutingDecision) -> Message:
         role="system",
         contents=[(f"ORCHESTRATOR_POLICY={details}\nRequired behavior: {instruction}")],
         author_name="mesh_policy",
+    )
+
+
+def _publishable_response(response: AgentResponse, author_name: str | None) -> AgentResponse:
+    text = response.text.strip()
+    if not text:
+        raise RuntimeError("The selected agent completed without user-facing text.")
+    return AgentResponse(
+        messages=[
+            Message(
+                role="assistant",
+                contents=[text],
+                author_name=author_name or "specialist-mesh",
+            )
+        ],
+        response_id=response.response_id,
+        agent_id=response.agent_id,
+        created_at=response.created_at,
+        finish_reason=response.finish_reason,
+        usage_details=response.usage_details,
     )
 
 

@@ -214,6 +214,48 @@ async def test_mesh_persists_bounded_history_for_agent_managed_sessions():
     await mesh.close()
 
 
+async def test_mesh_strips_non_text_child_content_before_publishing():
+    class NoisyAgent(FakeAgent):
+        def run(self, messages=None, **kwargs):
+            self.messages.extend(messages or [])
+
+            async def respond():
+                return AgentResponse(
+                    messages=[
+                        Message(
+                            "assistant",
+                            [
+                                {"type": "text_reasoning", "text": ""},
+                                "Useful final text",
+                            ],
+                            author_name=self.name,
+                        )
+                    ]
+                )
+
+            return respond()
+
+    knowledge = NoisyAgent("knowledge_specialist")
+    mesh = SpecialistMeshAgent(
+        router=FakeRouter(routing_decision(participant="knowledge_specialist")),
+        policy=RoutingPolicy(),
+        orchestrator=FakeAgent("orchestrator"),
+        specialists={
+            "billing_specialist": FakeAgent("billing_specialist"),
+            "iam_specialist": FakeAgent("iam_specialist"),
+            "ticket_specialist": FakeAgent("ticket_specialist"),
+            "knowledge_specialist": knowledge,
+        },
+    )
+
+    stream = mesh.run("Summarize KYC.", stream=True)
+    final = await stream.get_final_response()
+
+    assert final.text == "Useful final text"
+    assert [content.type for content in final.messages[0].contents] == ["text"]
+    await mesh.close()
+
+
 async def test_mesh_preserves_streaming_from_selected_specialist():
     orchestrator = FakeAgent("orchestrator")
     billing = FakeAgent("billing_specialist")
