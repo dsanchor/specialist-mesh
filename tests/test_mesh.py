@@ -1,4 +1,5 @@
 from agent_framework import AgentResponse, AgentResponseUpdate, Message, ResponseStream
+from agent_framework.foundry import ResponsesHostServer
 
 from agents.decision import RoutingPolicy
 from agents.mesh import SpecialistMeshAgent
@@ -139,6 +140,36 @@ async def test_mesh_blocks_mutation_before_specialist_call():
     await mesh.close()
 
 
+async def test_mesh_persists_bounded_history_for_agent_managed_sessions():
+    billing = FakeAgent("billing_specialist")
+    mesh = SpecialistMeshAgent(
+        router=FakeRouter(routing_decision()),
+        policy=RoutingPolicy(),
+        orchestrator=FakeAgent("orchestrator"),
+        specialists={
+            "billing_specialist": billing,
+            "iam_specialist": FakeAgent("iam_specialist"),
+            "ticket_specialist": FakeAgent("ticket_specialist"),
+            "knowledge_specialist": FakeAgent("knowledge_specialist"),
+        },
+    )
+    session = mesh.create_session()
+
+    await mesh.run("Get invoice inv_001.", session=session)
+    await mesh.run("And its balance for cust_acme?", session=session)
+
+    stored = session.state["specialist_mesh.conversation"]
+    assert [item["role"] for item in stored] == [
+        "user",
+        "assistant",
+        "user",
+        "assistant",
+    ]
+    assert "inv_001" in billing.messages[-1].text
+    assert "cust_acme" in billing.messages[-1].text
+    await mesh.close()
+
+
 async def test_mesh_preserves_streaming_from_selected_specialist():
     orchestrator = FakeAgent("orchestrator")
     billing = FakeAgent("billing_specialist")
@@ -161,6 +192,24 @@ async def test_mesh_preserves_streaming_from_selected_specialist():
     assert updates[0].text == "billing_specialist handled the request"
     assert final.text == "billing_specialist handled the request"
     await mesh.close()
+
+
+def test_mesh_can_be_hosted_in_agent_managed_mode():
+    mesh = SpecialistMeshAgent(
+        router=FakeRouter(routing_decision()),
+        policy=RoutingPolicy(),
+        orchestrator=FakeAgent("orchestrator"),
+        specialists={
+            "billing_specialist": FakeAgent("billing_specialist"),
+            "iam_specialist": FakeAgent("iam_specialist"),
+            "ticket_specialist": FakeAgent("ticket_specialist"),
+            "knowledge_specialist": FakeAgent("knowledge_specialist"),
+        },
+    )
+
+    server = ResponsesHostServer(mesh, history_source="agent_managed")
+
+    assert server is not None
 
 
 async def test_mesh_allows_orchestrator_to_answer_general_request_directly():

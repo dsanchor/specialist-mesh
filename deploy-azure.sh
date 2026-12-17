@@ -399,6 +399,46 @@ done
 log "Deploying the decision-routed mesh Hosted Agent."
 azd_foundry deploy specialist-mesh --no-prompt
 
+grant_hosted_agent_runtime_access() {
+  local project_id="$1"
+  local account_id="${project_id%%/projects/*}"
+  local role_granted=false
+
+  log "Ensuring Hosted Agent runtime access to Foundry models and provider endpoints."
+  for service in billing-agent iam-agent ticket-agent knowledge-agent specialist-mesh; do
+    principal_id="$(
+      azd_foundry ai agent show "$service" --output json \
+        | python3.13 -c \
+          'import json,sys; print(json.load(sys.stdin).get("instance_identity", {}).get("principal_id", ""))'
+    )"
+    [[ -n "$principal_id" ]] || fail "Could not resolve the identity for $service."
+
+    assignment_count="$(az role assignment list \
+      --assignee "$principal_id" \
+      --scope "$account_id" \
+      --role "Foundry User" \
+      --query 'length(@)' \
+      --output tsv)"
+    if [[ "$assignment_count" -eq 0 ]]; then
+      az role assignment create \
+        --assignee-object-id "$principal_id" \
+        --assignee-principal-type ServicePrincipal \
+        --role "Foundry User" \
+        --scope "$account_id" \
+        --output none
+      role_granted=true
+      log "Granted Foundry User to $service at account scope."
+    fi
+  done
+
+  if [[ "$role_granted" == true ]]; then
+    log "Waiting for Foundry runtime RBAC propagation."
+    sleep 60
+  fi
+}
+
+grant_hosted_agent_runtime_access "$(get_azd_value AZURE_AI_PROJECT_ID)"
+
 if [[ "$SKIP_WEB" == false ]]; then
   WEB_APP_NAME="${WEB_APP_NAME:-sm-chat-${ENV_SUFFIX}}"
   TOOLS_AZURE_LOCATION="${TOOLS_AZURE_LOCATION:-$AZURE_LOCATION}"

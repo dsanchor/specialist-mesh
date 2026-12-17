@@ -15,6 +15,7 @@ async def main() -> None:
     try:
         server = ResponsesHostServer(
             mesh,
+            history_source="agent_managed",
             on_shutdown=mesh.close,
         )
         await server.run_async()

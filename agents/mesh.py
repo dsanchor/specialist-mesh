@@ -30,6 +30,7 @@ from .decision import DecisionRouter, RoutingPolicy
 from .models import ParticipantName, RoutingDecision
 
 logger = logging.getLogger(__name__)
+HISTORY_STATE_KEY = "specialist_mesh.conversation"
 
 
 ORCHESTRATOR_INSTRUCTIONS = """
@@ -130,16 +131,38 @@ class SpecialistMeshAgent(BaseAgent):
             )
 
         async def get_stream() -> ResponseStream:
-            target, target_messages, target_session = await self._prepare_target(
+            (
+                target,
+                target_messages,
+                target_session,
+                conversation_messages,
+            ) = await self._prepare_target(
                 normalized,
                 session=session,
             )
-            return target.run(
+            inner = target.run(
                 messages=target_messages,
                 stream=True,
                 session=target_session,
                 function_invocation_kwargs=function_invocation_kwargs,
                 client_kwargs=client_kwargs,
+            )
+            holder: dict[str, AgentResponse] = {}
+
+            async def stream_with_history():
+                async for update in inner:
+                    yield update
+                final = await inner.get_final_response()
+                holder["final"] = final
+                self._persist_history(
+                    session,
+                    conversation_messages,
+                    final.messages,
+                )
+
+            return ResponseStream(
+                stream_with_history(),
+                finalizer=lambda _updates: holder["final"],
             )
 
         return ResponseStream.from_awaitable(get_stream())
@@ -152,28 +175,31 @@ class SpecialistMeshAgent(BaseAgent):
         function_invocation_kwargs: Mapping[str, Any] | None,
         client_kwargs: Mapping[str, Any] | None,
     ) -> AgentResponse:
-        target, target_messages, target_session = await self._prepare_target(
+        target, target_messages, target_session, conversation_messages = await self._prepare_target(
             messages,
             session=session,
         )
-        return await target.run(
+        response = await target.run(
             messages=target_messages,
             session=target_session,
             function_invocation_kwargs=function_invocation_kwargs,
             client_kwargs=client_kwargs,
         )
+        self._persist_history(session, conversation_messages, response.messages)
+        return response
 
     async def _prepare_target(
         self,
         messages: list[Message],
         *,
         session: AgentSession | None,
-    ) -> tuple[Any, list[Message], AgentSession | None]:
+    ) -> tuple[Any, list[Message], AgentSession | None, list[Message]]:
         await self.open()
+        conversation_messages = [*self._load_history(session), *messages]
         decision = self._policy.apply(
             await self._router.decide(
                 build_decision_state(
-                    messages,
+                    conversation_messages,
                     max_messages=self._max_context_messages,
                 )
             )
@@ -194,19 +220,63 @@ class SpecialistMeshAgent(BaseAgent):
         if decision.participant == "orchestrator":
             control_message = _orchestrator_control_message(decision)
             target_messages = [
-                *messages[-self._max_context_messages :],
+                *conversation_messages[-self._max_context_messages :],
                 control_message,
             ]
-            return self._orchestrator, target_messages, session
+            return self._orchestrator, target_messages, session, conversation_messages
 
         specialist = self._specialists[decision.participant]
         envelope = build_handoff_envelope(
-            messages,
+            conversation_messages,
             decision,
             correlation_id=uuid4().hex,
             max_context_messages=min(self._max_context_messages, 3),
         )
-        return specialist, [handoff_message(envelope)], None
+        return specialist, [handoff_message(envelope)], None, conversation_messages
+
+    @staticmethod
+    def _load_history(session: AgentSession | None) -> list[Message]:
+        if session is None:
+            return []
+        stored = session.state.get(HISTORY_STATE_KEY, [])
+        if not isinstance(stored, list):
+            raise ValueError("Stored Specialist Mesh history is invalid.")
+        history = []
+        for item in stored:
+            if not isinstance(item, dict):
+                raise ValueError("Stored Specialist Mesh history entry is invalid.")
+            role = item.get("role")
+            text = item.get("text")
+            if role not in {"user", "assistant"} or not isinstance(text, str):
+                raise ValueError("Stored Specialist Mesh history entry is invalid.")
+            author = item.get("author")
+            history.append(
+                Message(
+                    role,
+                    [text],
+                    author_name=author if isinstance(author, str) else None,
+                )
+            )
+        return history
+
+    @staticmethod
+    def _persist_history(
+        session: AgentSession | None,
+        conversation_messages: list[Message],
+        response_messages: list[Message],
+    ) -> None:
+        if session is None:
+            return
+        messages = [*conversation_messages, *response_messages]
+        session.state[HISTORY_STATE_KEY] = [
+            {
+                "role": message.role,
+                "author": message.author_name,
+                "text": message.text,
+            }
+            for message in messages
+            if message.role in {"user", "assistant"} and message.text.strip()
+        ][-12:]
 
 
 def _orchestrator_control_message(decision: RoutingDecision) -> Message:
