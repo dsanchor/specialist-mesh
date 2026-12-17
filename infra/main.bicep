@@ -18,6 +18,8 @@ param foundryAccountName string
 param foundryProjectName string
 param generativeDeploymentName string
 param decisionDeploymentName string
+@minValue(1)
+param decisionDeploymentCapacity int = 10
 param tags object = {}
 
 var deployments deploymentType[] = [
@@ -42,7 +44,7 @@ var deployments deploymentType[] = [
     }
     sku: {
       name: 'GlobalStandard'
-      capacity: 1
+      capacity: decisionDeploymentCapacity
     }
   }
 ]

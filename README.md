@@ -176,10 +176,12 @@ recreate Search; it only uses its endpoint and admin key, then creates its index
 The selected region and subscription must have capacity for:
 
 - underlying model `gpt-6-luna`, deployed as `gpt-6-luna` by default;
-- underlying model `Microsoft-Decision-1.1`, deployed as `dec11`.
+- underlying model `Microsoft-Decision-1.1`, deployed as `dec11` with capacity 10 by default.
 
 Microsoft-Decision-1.1 currently supports `GlobalStandard` and selected `DataZoneStandard` regions.
-Check model availability and quota in the Foundry model catalog before deployment.
+The default capacity provides 10 Decision requests per minute. If a different rate is needed,
+change the capacity consistently in `azure.yaml` and `infra/main.bicep`, and verify quota before
+provisioning.
 
 ### 4. Prepare a GitHub PAT
 
@@ -479,6 +481,9 @@ Included UX:
 - local conversation list and history persistence;
 - starter cards for products, KYC, and procedures;
 - streaming Markdown responses;
+- incremental specialist streaming to reduce time to first visible text;
+- deterministic fast paths for common Billing and IAM reads, bypassing a specialist model hop;
+- per-conversation specialist session reuse for follow-up requests;
 - copy, stop, retry, and clear-local-history controls;
 - human Approve/Reject cards for Billing, IAM, and Ticketing writes;
 - responsive navigation and accessible keyboard focus;

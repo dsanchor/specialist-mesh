@@ -15,6 +15,12 @@ MUTATING_TOOLS = frozenset(
         "revokeRole",
     }
 )
+READ_TOOLS = frozenset(
+    {
+        "getUser",
+        "getUserPermissions",
+    }
+)
 
 INSTRUCTIONS = """
 Role

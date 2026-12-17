@@ -4,7 +4,7 @@ import asyncio
 import json
 import logging
 import os
-from collections.abc import Collection, Mapping
+from collections.abc import Callable, Collection, Mapping
 from typing import Any
 from uuid import uuid4
 
@@ -27,14 +27,26 @@ from agent_framework.foundry import FoundryAgent, FoundryChatClient, FoundryTool
 from azure.core.credentials import TokenCredential
 from azure.identity import DefaultAzureCredential
 
-from .billing import MUTATING_TOOLS as BILLING_MUTATING_TOOLS
+from .billing import (
+    MUTATING_TOOLS as BILLING_MUTATING_TOOLS,
+)
+from .billing import (
+    READ_TOOLS as BILLING_READ_TOOLS,
+)
 from .context import (
     build_decision_state,
     build_handoff_envelope,
+    extract_entities,
     handoff_message,
+    latest_user_message,
 )
 from .decision import DecisionRouter, RoutingPolicy
-from .iam import MUTATING_TOOLS as IAM_MUTATING_TOOLS
+from .iam import (
+    MUTATING_TOOLS as IAM_MUTATING_TOOLS,
+)
+from .iam import (
+    READ_TOOLS as IAM_READ_TOOLS,
+)
 from .models import ParticipantName, RoutingDecision
 from .request_context import platform_client_kwargs
 from .ticket import MUTATING_TOOLS as TICKET_MUTATING_TOOLS
@@ -42,6 +54,7 @@ from .ticket import MUTATING_TOOLS as TICKET_MUTATING_TOOLS
 logger = logging.getLogger(__name__)
 HISTORY_STATE_KEY = "specialist_mesh.conversation"
 PENDING_APPROVAL_STATE_KEY = "specialist_mesh.pending_approval"
+SPECIALIST_SESSIONS_STATE_KEY = "specialist_mesh.specialist_sessions"
 
 
 ORCHESTRATOR_INSTRUCTIONS = """
@@ -67,7 +80,7 @@ Rules
 """
 
 
-class ApprovedToolboxExecutor:
+class ToolboxExecutor:
     def __init__(
         self,
         credential: TokenCredential,
@@ -90,9 +103,9 @@ class ApprovedToolboxExecutor:
         )
         if (
             not isinstance(function_name, str)
-            or not any(name in normalized_name for name in self._allowed_tools)
+            or normalized_name not in self._allowed_tools
         ):
-            raise ValueError(f"Approved tool {function_name!r} is not allowed for this specialist.")
+            raise ValueError(f"Tool {function_name!r} is not allowed for this specialist.")
         arguments = function_call.parse_arguments() or {}
         toolbox = FoundryToolbox(
             self._credential,
@@ -116,7 +129,7 @@ class ApprovedToolboxExecutor:
             )
             if function is None:
                 raise ValueError(
-                    f"Approved tool {function_name!r} is not available in "
+                    f"Tool {function_name!r} is not available in "
                     f"{self._toolbox_name!r}."
                 )
             result = await function.invoke(
@@ -143,7 +156,8 @@ class SpecialistMeshAgent(BaseAgent):
         policy: RoutingPolicy,
         orchestrator: Agent,
         specialists: Mapping[ParticipantName, Any],
-        approval_executors: Mapping[ParticipantName, ApprovedToolboxExecutor] | None = None,
+        approval_executors: Mapping[ParticipantName, ToolboxExecutor] | None = None,
+        read_executors: Mapping[ParticipantName, ToolboxExecutor] | None = None,
         credential: TokenCredential | None = None,
         max_context_messages: int = 6,
     ) -> None:
@@ -160,6 +174,7 @@ class SpecialistMeshAgent(BaseAgent):
         self._orchestrator = orchestrator
         self._specialists = dict(specialists)
         self._approval_executors = dict(approval_executors or {})
+        self._read_executors = dict(read_executors or {})
         self._credential = credential
         self._max_context_messages = max_context_messages
         self._opened = False
@@ -219,23 +234,48 @@ class SpecialistMeshAgent(BaseAgent):
                     function_invocation_kwargs=function_invocation_kwargs,
                     client_kwargs=client_kwargs,
                 )
-            else:
-                (
-                    target,
-                    target_messages,
-                    target_session,
-                    conversation_messages,
-                    participant,
-                ) = await self._prepare_target(
-                    normalized,
-                    session=session,
+                self._persist_history(session, conversation_messages, response.messages)
+
+                async def emit_approval_result():
+                    for message in response.messages:
+                        yield AgentResponseUpdate(
+                            contents=message.contents,
+                            role=message.role,
+                            author_name=message.author_name,
+                            agent_id=response.agent_id,
+                            response_id=response.response_id,
+                        )
+
+                return ResponseStream(
+                    emit_approval_result(),
+                    finalizer=lambda _updates: response,
                 )
-                response = await self._invoke_target_buffered(
-                    target,
-                    target_messages,
+
+            (
+                target,
+                target_messages,
+                target_session,
+                conversation_messages,
+                participant,
+                read_fast_path,
+            ) = await self._prepare_target(
+                normalized,
+                session=session,
+            )
+
+            if read_fast_path is not None:
+                response, conversation_messages = await self._invoke_read_fast_path(
+                    read_fast_path,
+                    conversation_messages=conversation_messages,
+                )
+                self._persist_history(session, conversation_messages, response.messages)
+                return self._response_stream(response)
+
+            def persist_final_response(response: AgentResponse) -> None:
+                self._persist_specialist_session(
+                    session,
+                    participant,
                     target_session,
-                    function_invocation_kwargs=function_invocation_kwargs,
-                    client_kwargs=client_kwargs,
                 )
                 self._update_pending_approval(
                     session,
@@ -243,21 +283,19 @@ class SpecialistMeshAgent(BaseAgent):
                     target_session,
                     response,
                 )
-            self._persist_history(session, conversation_messages, response.messages)
+                self._persist_history(
+                    session,
+                    conversation_messages,
+                    response.messages,
+                )
 
-            async def emit_response():
-                for message in response.messages:
-                    yield AgentResponseUpdate(
-                        contents=message.contents,
-                        role=message.role,
-                        author_name=message.author_name,
-                        agent_id=response.agent_id,
-                        response_id=response.response_id,
-                    )
-
-            return ResponseStream(
-                emit_response(),
-                finalizer=lambda _updates: response,
+            return self._invoke_target_streaming(
+                target,
+                target_messages,
+                target_session,
+                function_invocation_kwargs=function_invocation_kwargs,
+                client_kwargs=client_kwargs,
+                on_final=persist_final_response,
             )
 
         return ResponseStream.from_awaitable(get_stream())
@@ -286,13 +324,27 @@ class SpecialistMeshAgent(BaseAgent):
             target_session,
             conversation_messages,
             participant,
+            read_fast_path,
         ) = await self._prepare_target(messages, session=session)
+        if read_fast_path is not None:
+            response, conversation_messages = await self._invoke_read_fast_path(
+                read_fast_path,
+                conversation_messages=conversation_messages,
+            )
+            self._persist_history(session, conversation_messages, response.messages)
+            return response
+
         response = await self._invoke_target_buffered(
             target,
             target_messages,
             target_session,
             function_invocation_kwargs=function_invocation_kwargs,
             client_kwargs=client_kwargs,
+        )
+        self._persist_specialist_session(
+            session,
+            participant,
+            target_session,
         )
         self._update_pending_approval(
             session,
@@ -302,6 +354,72 @@ class SpecialistMeshAgent(BaseAgent):
         )
         self._persist_history(session, conversation_messages, response.messages)
         return response
+
+    @staticmethod
+    def _invoke_target_streaming(
+        target: Any,
+        messages: list[Message],
+        session: AgentSession | None,
+        *,
+        function_invocation_kwargs: Mapping[str, Any] | None,
+        client_kwargs: Mapping[str, Any] | None,
+        on_final: Callable[[AgentResponse], None],
+    ) -> ResponseStream:
+        effective_client_kwargs = platform_client_kwargs(client_kwargs)
+        stream = target.run(
+            messages=messages,
+            stream=True,
+            session=session,
+            function_invocation_kwargs=function_invocation_kwargs,
+            client_kwargs=effective_client_kwargs,
+        )
+        final_response: AgentResponse | None = None
+
+        async def emit_target_updates():
+            nonlocal final_response
+            streamed_text: list[str] = []
+            async for update in stream:
+                if not update.text:
+                    continue
+                streamed_text.append(update.text)
+                yield AgentResponseUpdate(
+                    contents=[Content.from_text(update.text)],
+                    role=update.role or "assistant",
+                    author_name=target.name,
+                    agent_id=update.agent_id,
+                    response_id=update.response_id,
+                )
+
+            response = await stream.get_final_response()
+            final_text = response.text.strip()
+            if not final_text and streamed_text:
+                final_text = max(streamed_text, key=len)
+            final_response = _publishable_response(
+                response,
+                target.name,
+                text=final_text if final_text else None,
+            )
+            on_final(final_response)
+
+            if final_response.user_input_requests or not streamed_text:
+                for message in final_response.messages:
+                    yield AgentResponseUpdate(
+                        contents=message.contents,
+                        role=message.role,
+                        author_name=message.author_name,
+                        agent_id=final_response.agent_id,
+                        response_id=final_response.response_id,
+                    )
+
+        def finalize(_updates):
+            if final_response is None:
+                raise RuntimeError("The selected agent stream ended without a final response.")
+            return final_response
+
+        return ResponseStream(
+            emit_target_updates(),
+            finalizer=finalize,
+        )
 
     async def _handle_approval(
         self,
@@ -401,6 +519,63 @@ class SpecialistMeshAgent(BaseAgent):
         return response, conversation_messages
 
     @staticmethod
+    def _response_stream(response: AgentResponse) -> ResponseStream:
+        async def emit_response():
+            for message in response.messages:
+                yield AgentResponseUpdate(
+                    contents=message.contents,
+                    role=message.role,
+                    author_name=message.author_name,
+                    agent_id=response.agent_id,
+                    response_id=response.response_id,
+                )
+
+        return ResponseStream(
+            emit_response(),
+            finalizer=lambda _updates: response,
+        )
+
+    async def _invoke_read_fast_path(
+        self,
+        fast_path: tuple[ParticipantName, str, dict[str, Any]],
+        *,
+        conversation_messages: list[Message],
+    ) -> tuple[AgentResponse, list[Message]]:
+        participant, tool_name, arguments = fast_path
+        executor = self._read_executors.get(participant)
+        if executor is None:
+            raise ValueError(f"No read executor is configured for {participant!r}.")
+        call_id = uuid4().hex
+        function_call = Content.from_function_call(
+            call_id,
+            tool_name,
+            id=call_id,
+            arguments=arguments,
+        )
+        logger.info(
+            "Executing deterministic read fast path participant=%s tool=%s",
+            participant,
+            tool_name,
+        )
+        result = await executor.execute(function_call)
+        payload = _decode_tool_result(result)
+        text = _format_read_result(
+            tool_name,
+            payload,
+            latest_user_message(conversation_messages).text,
+        )
+        response = AgentResponse(
+            messages=[
+                Message(
+                    "assistant",
+                    [text],
+                    author_name="specialist-mesh",
+                )
+            ]
+        )
+        return response, conversation_messages
+
+    @staticmethod
     async def _invoke_target_buffered(
         target: Any,
         messages: list[Message],
@@ -436,7 +611,14 @@ class SpecialistMeshAgent(BaseAgent):
         messages: list[Message],
         *,
         session: AgentSession | None,
-    ) -> tuple[Any, list[Message], AgentSession | None, list[Message], ParticipantName]:
+    ) -> tuple[
+        Any,
+        list[Message],
+        AgentSession | None,
+        list[Message],
+        ParticipantName,
+        tuple[ParticipantName, str, dict[str, Any]] | None,
+    ]:
         await self.open()
         conversation_messages = [*self._load_history(session), *messages]
         pending_approval = self._load_pending_approval(session)
@@ -478,9 +660,25 @@ class SpecialistMeshAgent(BaseAgent):
                 session,
                 conversation_messages,
                 "orchestrator",
+                None,
             )
 
         specialist = self._specialists[decision.participant]
+        request_text = latest_user_message(conversation_messages).text
+        read_fast_path = self._match_read_fast_path(decision, request_text)
+        if read_fast_path is not None:
+            return (
+                self._orchestrator,
+                [],
+                None,
+                conversation_messages,
+                decision.participant,
+                read_fast_path,
+            )
+        target_session = self._load_specialist_session(
+            session,
+            decision.participant,
+        )
         envelope = build_handoff_envelope(
             conversation_messages,
             decision,
@@ -490,10 +688,135 @@ class SpecialistMeshAgent(BaseAgent):
         return (
             specialist,
             [handoff_message(envelope)],
-            AgentSession(),
+            target_session,
             conversation_messages,
             decision.participant,
+            read_fast_path,
         )
+
+    def _match_read_fast_path(
+        self,
+        decision: RoutingDecision,
+        request_text: str,
+    ) -> tuple[ParticipantName, str, dict[str, Any]] | None:
+        if decision.changes_external_state >= self._policy.mutation_threshold:
+            return None
+        if decision.participant not in self._read_executors:
+            return None
+
+        lowered = request_text.casefold()
+        mutation_terms = (
+            "anul",
+            "aplic",
+            "assign",
+            "asign",
+            "borr",
+            "cancel",
+            "cancela",
+            "cerr",
+            "change ",
+            "close ",
+            "crea ",
+            "create",
+            "delete",
+            "desactiv",
+            "deshabilit",
+            "disable",
+            "elimin",
+            "enable",
+            "habilit",
+            "modific",
+            "pag",
+            "pay ",
+            "refund",
+            "reembols",
+            "remov",
+            "reset",
+            "revoc",
+            "revoke",
+            "update",
+            "actualiz",
+        )
+        if any(term in lowered for term in mutation_terms):
+            return None
+
+        entities = extract_entities(request_text)
+        customer_id = entities.get("customer_id")
+        invoice_id = entities.get("invoice_id")
+        user_id = entities.get("user_id")
+
+        if decision.participant == "billing_specialist":
+            asks_for_customers = any(
+                term in lowered
+                for term in ("clientes", "customers", "qué cliente", "que cliente")
+            )
+            asks_for_pending = any(
+                term in lowered
+                for term in ("pendiente", "abierta", "open", "outstanding")
+            )
+            if asks_for_customers and asks_for_pending and customer_id is None:
+                return (
+                    "billing_specialist",
+                    "billing___listCustomersWithPendingInvoices",
+                    {},
+                )
+            if invoice_id and any(term in lowered for term in ("factura", "invoice")):
+                return (
+                    "billing_specialist",
+                    "billing___getInvoice",
+                    {"invoice_id": invoice_id},
+                )
+            if customer_id and any(
+                term in lowered
+                for term in ("saldo", "balance", "cantidad pendiente")
+            ):
+                return (
+                    "billing_specialist",
+                    "billing___getAccountBalance",
+                    {"customer_id": customer_id},
+                )
+            if customer_id and any(
+                term in lowered for term in ("historial", "actividad", "history", "activity")
+            ):
+                return (
+                    "billing_specialist",
+                    "billing___getBillingHistory",
+                    {"customer_id": customer_id},
+                )
+            if customer_id and any(
+                term in lowered
+                for term in ("facturas", "invoices")
+            ):
+                arguments: dict[str, Any] = {"customer_id": customer_id}
+                if asks_for_pending:
+                    arguments["status"] = "open"
+                return (
+                    "billing_specialist",
+                    "billing___listInvoices",
+                    arguments,
+                )
+
+        if decision.participant == "iam_specialist" and user_id:
+            if any(
+                term in lowered
+                for term in ("permisos", "permissions", "roles")
+            ):
+                return (
+                    "iam_specialist",
+                    "iam___getUserPermissions",
+                    {"user_id": user_id},
+                )
+            if any(
+                term in lowered
+                for term in ("usuario", "user", "perfil", "profile", "muestra")
+            ):
+                return (
+                    "iam_specialist",
+                    "iam___getUser",
+                    {"user_id": user_id},
+                )
+
+        return None
 
     @staticmethod
     def _load_history(session: AgentSession | None) -> list[Message]:
@@ -538,6 +861,42 @@ class SpecialistMeshAgent(BaseAgent):
             for message in messages
             if message.role in {"user", "assistant"} and message.text.strip()
         ][-12:]
+
+    @staticmethod
+    def _load_specialist_session(
+        session: AgentSession | None,
+        participant: ParticipantName,
+    ) -> AgentSession:
+        if session is None:
+            return AgentSession()
+        stored = session.state.get(SPECIALIST_SESSIONS_STATE_KEY, {})
+        if not isinstance(stored, dict):
+            raise ValueError("Stored Specialist Mesh specialist sessions are invalid.")
+        serialized_session = stored.get(participant)
+        if serialized_session is None:
+            return AgentSession()
+        if not isinstance(serialized_session, dict):
+            raise ValueError("Stored Specialist Mesh specialist session is invalid.")
+        try:
+            return AgentSession.from_dict(serialized_session)
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError("Stored Specialist Mesh specialist session is invalid.") from exc
+
+    @staticmethod
+    def _persist_specialist_session(
+        session: AgentSession | None,
+        participant: ParticipantName,
+        target_session: AgentSession | None,
+    ) -> None:
+        if session is None or target_session is None or participant == "orchestrator":
+            return
+        stored = session.state.get(SPECIALIST_SESSIONS_STATE_KEY, {})
+        if not isinstance(stored, dict):
+            raise ValueError("Stored Specialist Mesh specialist sessions are invalid.")
+        session.state[SPECIALIST_SESSIONS_STATE_KEY] = {
+            **stored,
+            participant: target_session.to_dict(),
+        }
 
     @staticmethod
     def _load_pending_approval(
@@ -625,6 +984,293 @@ def _orchestrator_control_message(decision: RoutingDecision) -> Message:
         contents=[(f"ORCHESTRATOR_POLICY={details}\nRequired behavior: {instruction}")],
         author_name="mesh_policy",
     )
+
+
+def _decode_tool_result(result: Any) -> Any:
+    if not isinstance(result, list) or not result:
+        return result
+    content = result[0]
+    if not isinstance(content, Mapping):
+        return result
+    text = content.get("text")
+    if not isinstance(text, str):
+        return result
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        return text
+
+
+def _format_read_result(tool_name: str, payload: Any, request: str) -> str:
+    if not isinstance(payload, Mapping):
+        raise ValueError(f"Read tool {tool_name!r} returned an unexpected result shape.")
+    spanish = _uses_spanish(request)
+    normalized_tool = tool_name.rsplit("___", 1)[-1]
+
+    if normalized_tool == "listCustomersWithPendingInvoices":
+        customers = payload.get("customers")
+        if not isinstance(customers, list):
+            raise ValueError("Pending-customer result is missing its customer list.")
+        if not customers:
+            return (
+                "No hay clientes con facturas pendientes."
+                if spanish
+                else "There are no customers with pending invoices."
+            )
+        customer_count = len(customers)
+        if spanish:
+            customer_label = "cliente" if customer_count == 1 else "clientes"
+            header = (
+                f"Hay **{customer_count} {customer_label}** con facturas pendientes:"
+            )
+        else:
+            customer_label = "customer" if customer_count == 1 else "customers"
+            verb = "is" if customer_count == 1 else "are"
+            header = (
+                f"There {verb} **{customer_count} {customer_label}** "
+                "with pending invoices:"
+            )
+        lines = [header]
+        for customer in customers:
+            if not isinstance(customer, Mapping):
+                raise ValueError("Pending-customer result contains an invalid customer.")
+            customer_id = str(customer.get("customer_id", ""))
+            totals = customer.get("outstanding_totals")
+            if not isinstance(totals, Mapping):
+                raise ValueError("Pending-customer result is missing outstanding totals.")
+            invoices = customer.get("invoices")
+            invoice_ids = (
+                [str(item.get("invoice_id", "")) for item in invoices]
+                if isinstance(invoices, list)
+                else []
+            )
+            due_dates = (
+                [
+                    _display_date(item.get("due_date"), spanish)
+                    for item in invoices
+                    if isinstance(item, Mapping) and item.get("due_date")
+                ]
+                if isinstance(invoices, list)
+                else []
+            )
+            total_text = ", ".join(
+                f"**{_format_amount(amount, spanish)} {currency}**"
+                for currency, amount in totals.items()
+            )
+            count = int(customer.get("pending_invoice_count", len(invoices or [])))
+            if spanish:
+                noun = "factura pendiente" if count == 1 else "facturas pendientes"
+                detail = f"{count} {noun} por {total_text}"
+            else:
+                noun = "pending invoice" if count == 1 else "pending invoices"
+                detail = f"{count} {noun} totaling {total_text}"
+            references = ", ".join(
+                _inline_code(invoice_id)
+                for invoice_id in invoice_ids
+                if invoice_id
+            )
+            if references:
+                detail += f" ({references})"
+            if due_dates:
+                prefix = "vence" if spanish and len(due_dates) == 1 else "vencen"
+                if not spanish:
+                    prefix = "due"
+                detail += f"; {prefix} {', '.join(due_dates)}"
+            lines.append(f"- **{customer_id}**: {detail}.")
+        return "\n".join(lines)
+
+    if normalized_tool == "getAccountBalance":
+        customer_id = _required_result_string(payload, "customer_id")
+        amount = _format_amount(payload.get("balance"), spanish)
+        currency = str(payload.get("currency", ""))
+        if spanish:
+            return f"El saldo de **{customer_id}** es de **{amount} {currency}**."
+        return f"The balance for **{customer_id}** is **{amount} {currency}**."
+
+    if normalized_tool == "getInvoice":
+        invoice_id = _required_result_string(payload, "invoice_id")
+        customer_id = _required_result_string(payload, "customer_id")
+        amount = _format_amount(payload.get("amount"), spanish)
+        currency = str(payload.get("currency", ""))
+        status = _display_status(str(payload.get("status", "")), spanish)
+        details = [
+            f"**{invoice_id}**",
+            (
+                f"cliente **{customer_id}**, importe **{amount} {currency}**, estado {status}"
+                if spanish
+                else f"customer **{customer_id}**, amount **{amount} {currency}**, status {status}"
+            ),
+        ]
+        if payload.get("due_date"):
+            due_date = _display_date(payload["due_date"], spanish)
+            details.append(("vencimiento" if spanish else "due date") + f" {due_date}")
+        separator = ": " if len(details) > 1 else ""
+        return separator.join(details[:2]) + (f" ({details[2]})." if len(details) > 2 else ".")
+
+    if normalized_tool == "listInvoices":
+        customer_id = _required_result_string(payload, "customer_id")
+        invoices = payload.get("invoices")
+        if not isinstance(invoices, list):
+            raise ValueError("Invoice-list result is missing its invoices.")
+        if not invoices:
+            return (
+                f"No hay facturas para **{customer_id}**."
+                if spanish
+                else f"There are no invoices for **{customer_id}**."
+            )
+        header = (
+            f"**{customer_id}** tiene {len(invoices)} factura(s):"
+            if spanish
+            else f"**{customer_id}** has {len(invoices)} invoice(s):"
+        )
+        lines = [header]
+        for invoice in invoices:
+            if not isinstance(invoice, Mapping):
+                raise ValueError("Invoice-list result contains an invalid invoice.")
+            invoice_id = _required_result_string(invoice, "invoice_id")
+            amount = _format_amount(invoice.get("amount"), spanish)
+            currency = str(invoice.get("currency", ""))
+            status = _display_status(str(invoice.get("status", "")), spanish)
+            due_date = invoice.get("due_date")
+            due_text = ""
+            if due_date:
+                label = "vence" if spanish else "due"
+                due_text = f", {label} {_display_date(due_date, spanish)}"
+            lines.append(
+                f"- **{invoice_id}**: **{amount} {currency}**, {status}{due_text}."
+            )
+        return "\n".join(lines)
+
+    if normalized_tool == "getBillingHistory":
+        customer_id = _required_result_string(payload, "customer_id")
+        events = payload.get("events")
+        if not isinstance(events, list):
+            raise ValueError("Billing-history result is missing its events.")
+        if not events:
+            return (
+                f"No hay actividad reciente para **{customer_id}**."
+                if spanish
+                else f"There is no recent activity for **{customer_id}**."
+            )
+        lines = [
+            (
+                f"Actividad reciente de **{customer_id}**:"
+                if spanish
+                else f"Recent activity for **{customer_id}**:"
+            )
+        ]
+        for event in events:
+            if not isinstance(event, Mapping):
+                raise ValueError("Billing-history result contains an invalid event.")
+            event_type = _inline_code(str(event.get("event_type", "")))
+            occurred_at = _display_date(event.get("occurred_at"), spanish)
+            lines.append(f"- {event_type} ({occurred_at}).")
+        return "\n".join(lines)
+
+    if normalized_tool == "getUserPermissions":
+        user_id = _required_result_string(payload, "user_id")
+        roles = _string_list(payload.get("roles"))
+        permissions = _string_list(payload.get("permissions"))
+        role_text = ", ".join(_inline_code(role) for role in roles) or "-"
+        permission_text = ", ".join(_inline_code(item) for item in permissions) or "-"
+        if spanish:
+            return (
+                f"**{user_id}** tiene los roles {role_text} "
+                f"y estos permisos: {permission_text}."
+            )
+        return (
+            f"**{user_id}** has roles {role_text} "
+            f"and these permissions: {permission_text}."
+        )
+
+    if normalized_tool == "getUser":
+        user_id = _required_result_string(payload, "user_id")
+        display_name = _inline_code(str(payload.get("display_name", ""))) or user_id
+        email = _inline_code(str(payload.get("email", "")))
+        status = _display_status(str(payload.get("status", "")), spanish)
+        roles = _string_list(payload.get("roles"))
+        role_text = ", ".join(_inline_code(role) for role in roles) or "-"
+        if spanish:
+            return (
+                f"**{user_id}** ({display_name}): {email}, estado {status}, "
+                f"roles {role_text}."
+            )
+        return (
+            f"**{user_id}** ({display_name}): {email}, status {status}, "
+            f"roles {role_text}."
+        )
+
+    raise ValueError(f"Unsupported read fast-path tool {tool_name!r}.")
+
+
+def _uses_spanish(request: str) -> bool:
+    lowered = request.casefold()
+    return "¿" in request or any(
+        marker in lowered
+        for marker in (
+            " qué ",
+            "qué ",
+            "cual",
+            "cuál",
+            "factura",
+            "pendiente",
+            "saldo",
+            "permisos",
+            "usuario",
+            "historial",
+        )
+    )
+
+
+def _format_amount(value: Any, spanish: bool) -> str:
+    try:
+        formatted = f"{float(value):,.2f}"
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Read result contains an invalid amount.") from exc
+    if formatted.endswith(".00"):
+        formatted = formatted[:-3]
+    if spanish:
+        return formatted.replace(",", "X").replace(".", ",").replace("X", ".")
+    return formatted
+
+
+def _display_date(value: Any, spanish: bool) -> str:
+    text = str(value or "")
+    date_part = text.split("T", 1)[0]
+    pieces = date_part.split("-")
+    if spanish and len(pieces) == 3:
+        return f"{pieces[2]}/{pieces[1]}/{pieces[0]}"
+    return date_part
+
+
+def _display_status(value: str, spanish: bool) -> str:
+    if not spanish:
+        return value
+    return {
+        "active": "activo",
+        "disabled": "deshabilitado",
+        "open": "abierta",
+        "paid": "pagada",
+        "canceled": "cancelada",
+    }.get(value, value)
+
+
+def _inline_code(value: str) -> str:
+    safe = value.replace("\n", " ").replace("`", "'")
+    return f"`{safe}`" if safe else ""
+
+
+def _required_result_string(payload: Mapping[str, Any], key: str) -> str:
+    value = payload.get(key)
+    if not isinstance(value, str) or not value:
+        raise ValueError(f"Read result is missing {key!r}.")
+    return value
+
+
+def _string_list(value: Any) -> list[str]:
+    if not isinstance(value, list):
+        raise ValueError("Read result contains an invalid string list.")
+    return [str(item) for item in value]
 
 
 def _publishable_response(
@@ -735,23 +1381,37 @@ def create_mesh_agent(
         orchestrator=orchestrator,
         specialists=specialists,
         approval_executors={
-            "billing_specialist": ApprovedToolboxExecutor(
+            "billing_specialist": ToolboxExecutor(
                 token_credential,
                 project_endpoint=project_endpoint,
                 toolbox_name="billing-toolbox",
                 allowed_tools=BILLING_MUTATING_TOOLS,
             ),
-            "iam_specialist": ApprovedToolboxExecutor(
+            "iam_specialist": ToolboxExecutor(
                 token_credential,
                 project_endpoint=project_endpoint,
                 toolbox_name="iam-toolbox",
                 allowed_tools=IAM_MUTATING_TOOLS,
             ),
-            "ticket_specialist": ApprovedToolboxExecutor(
+            "ticket_specialist": ToolboxExecutor(
                 token_credential,
                 project_endpoint=project_endpoint,
                 toolbox_name="ticket-toolbox",
                 allowed_tools=TICKET_MUTATING_TOOLS,
+            ),
+        },
+        read_executors={
+            "billing_specialist": ToolboxExecutor(
+                token_credential,
+                project_endpoint=project_endpoint,
+                toolbox_name="billing-toolbox",
+                allowed_tools=BILLING_READ_TOOLS,
+            ),
+            "iam_specialist": ToolboxExecutor(
+                token_credential,
+                project_endpoint=project_endpoint,
+                toolbox_name="iam-toolbox",
+                allowed_tools=IAM_READ_TOOLS,
             ),
         },
         credential=token_credential if credential is None else None,

@@ -1,3 +1,6 @@
+import asyncio
+import json
+
 from agent_framework import (
     AgentResponse,
     AgentResponseUpdate,
@@ -173,6 +176,225 @@ async def test_mesh_calls_only_selected_specialist_with_handoff():
     assert billing.messages[0].role == "user"
     assert "cust_acme" in billing.messages[0].text
     assert not orchestrator.messages
+    await mesh.close()
+
+
+async def test_mesh_fast_paths_safe_billing_reads():
+    class FakeReadExecutor:
+        def __init__(self) -> None:
+            self.calls = []
+
+        async def execute(self, call):
+            self.calls.append(call)
+            payload = {
+                "customer_count": 1,
+                "customers": [
+                    {
+                        "customer_id": "cust_acme",
+                        "pending_invoice_count": 1,
+                        "outstanding_totals": {"USD": 1500},
+                        "invoices": [
+                            {
+                                "invoice_id": "inv_001",
+                                "customer_id": "cust_acme",
+                                "amount": 1500,
+                                "currency": "USD",
+                                "due_date": "2026-07-15",
+                                "status": "open",
+                            }
+                        ],
+                    }
+                ],
+            }
+            return [{"type": "text", "text": json.dumps(payload)}]
+
+    billing = FakeAgent("billing_specialist")
+    orchestrator = FakeAgent("orchestrator")
+    executor = FakeReadExecutor()
+    mesh = SpecialistMeshAgent(
+        router=FakeRouter(routing_decision()),
+        policy=RoutingPolicy(),
+        orchestrator=orchestrator,
+        specialists={
+            "billing_specialist": billing,
+            "iam_specialist": FakeAgent("iam_specialist"),
+            "ticket_specialist": FakeAgent("ticket_specialist"),
+            "knowledge_specialist": FakeAgent("knowledge_specialist"),
+        },
+        read_executors={"billing_specialist": executor},
+    )
+
+    response = await mesh.run("¿Qué clientes tenemos con facturas pendientes?")
+
+    assert "Hay **1 cliente** con facturas pendientes" in response.text
+    assert "cust_acme" in response.text
+    assert "1.500 USD" in response.text
+    assert not billing.messages
+    assert len(executor.calls) == 1
+    assert executor.calls[0].name == "billing___listCustomersWithPendingInvoices"
+    assert executor.calls[0].parse_arguments() == {}
+    assert not orchestrator.messages
+    await mesh.close()
+
+
+async def test_mesh_fast_paths_iam_permission_reads():
+    class FakeReadExecutor:
+        async def execute(self, call):
+            self.call = call
+            return {
+                "user_id": "user_jdoe",
+                "roles": ["admin", "billing-admin"],
+                "permissions": ["billing:read", "billing:write"],
+                "retrieved_at": "2026-12-17T00:00:00+00:00",
+            }
+
+    iam = FakeAgent("iam_specialist")
+    executor = FakeReadExecutor()
+    mesh = SpecialistMeshAgent(
+        router=FakeRouter(routing_decision(participant="iam_specialist")),
+        policy=RoutingPolicy(),
+        orchestrator=FakeAgent("orchestrator"),
+        specialists={
+            "billing_specialist": FakeAgent("billing_specialist"),
+            "iam_specialist": iam,
+            "ticket_specialist": FakeAgent("ticket_specialist"),
+            "knowledge_specialist": FakeAgent("knowledge_specialist"),
+        },
+        read_executors={"iam_specialist": executor},
+    )
+
+    response = await mesh.run("¿Qué permisos tiene user_jdoe?")
+
+    assert executor.call.name == "iam___getUserPermissions"
+    assert "`admin`" in response.text
+    assert "`billing:read`" in response.text
+    assert not iam.messages
+    await mesh.close()
+
+
+async def test_mesh_does_not_fast_path_mutating_language():
+    class RecordingReadExecutor:
+        def __init__(self) -> None:
+            self.calls = []
+
+        async def execute(self, call):
+            self.calls.append(call)
+            return {}
+
+    billing = FakeAgent("billing_specialist")
+    executor = RecordingReadExecutor()
+    mesh = SpecialistMeshAgent(
+        router=FakeRouter(routing_decision(mutation=0.99)),
+        policy=RoutingPolicy(allow_mutating_operations=True),
+        orchestrator=FakeAgent("orchestrator"),
+        specialists={
+            "billing_specialist": billing,
+            "iam_specialist": FakeAgent("iam_specialist"),
+            "ticket_specialist": FakeAgent("ticket_specialist"),
+            "knowledge_specialist": FakeAgent("knowledge_specialist"),
+        },
+        read_executors={"billing_specialist": executor},
+    )
+
+    response = await mesh.run("Cancela la factura inv_001.")
+
+    assert response.text == "billing_specialist handled the request"
+    assert len(billing.messages) == 1
+    assert not executor.calls
+    await mesh.close()
+
+
+async def test_mesh_publishes_specialist_text_before_child_finishes():
+    class GatedAgent(FakeAgent):
+        def __init__(self) -> None:
+            super().__init__("billing_specialist")
+            self.release = asyncio.Event()
+
+        def run(self, messages=None, **kwargs):
+            self.messages.extend(messages or [])
+            self.run_kwargs.append(dict(kwargs))
+            final = AgentResponse(
+                messages=[
+                    Message(
+                        "assistant",
+                        ["Primero; después."],
+                        author_name=self.name,
+                    )
+                ]
+            )
+
+            async def updates():
+                yield AgentResponseUpdate(
+                    role="assistant",
+                    contents=[Content.from_text("Primero; ")],
+                    author_name=self.name,
+                )
+                await self.release.wait()
+                yield AgentResponseUpdate(
+                    role="assistant",
+                    contents=[Content.from_text("después.")],
+                    author_name=self.name,
+                )
+
+            return ResponseStream(updates(), finalizer=lambda _: final)
+
+    billing = GatedAgent()
+    mesh = SpecialistMeshAgent(
+        router=FakeRouter(routing_decision()),
+        policy=RoutingPolicy(),
+        orchestrator=FakeAgent("orchestrator"),
+        specialists={
+            "billing_specialist": billing,
+            "iam_specialist": FakeAgent("iam_specialist"),
+            "ticket_specialist": FakeAgent("ticket_specialist"),
+            "knowledge_specialist": FakeAgent("knowledge_specialist"),
+        },
+    )
+
+    stream = mesh.run("Get inv_001.", stream=True)
+    first = await asyncio.wait_for(anext(stream), timeout=1)
+
+    assert first.text == "Primero; "
+    assert billing.release.is_set() is False
+
+    billing.release.set()
+    remaining = [update async for update in stream]
+    final = await stream.get_final_response()
+
+    assert [update.text for update in remaining] == ["después."]
+    assert final.text == "Primero; después."
+    await mesh.close()
+
+
+async def test_mesh_reuses_specialist_session_within_conversation():
+    class SessionAgent(FakeAgent):
+        def run(self, messages=None, **kwargs):
+            session = kwargs["session"]
+            if len(self.run_kwargs) == 0:
+                session.service_session_id = "billing-child-session"
+            return super().run(messages, **kwargs)
+
+    billing = SessionAgent("billing_specialist")
+    mesh = SpecialistMeshAgent(
+        router=FakeRouter(routing_decision()),
+        policy=RoutingPolicy(),
+        orchestrator=FakeAgent("orchestrator"),
+        specialists={
+            "billing_specialist": billing,
+            "iam_specialist": FakeAgent("iam_specialist"),
+            "ticket_specialist": FakeAgent("ticket_specialist"),
+            "knowledge_specialist": FakeAgent("knowledge_specialist"),
+        },
+    )
+    session = mesh.create_session()
+
+    await mesh.run("Get inv_001.", session=session)
+    await mesh.run("And its balance?", session=session)
+
+    first_session = billing.run_kwargs[-2]["session"]
+    second_session = billing.run_kwargs[-1]["session"]
+    assert second_session.session_id == first_session.session_id
+    assert second_session.service_session_id == "billing-child-session"
     await mesh.close()
 
 

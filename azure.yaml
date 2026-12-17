@@ -29,7 +29,7 @@ services:
           version: '1'
         sku:
           name: GlobalStandard
-          capacity: 1
+          capacity: 10
 
   billing-toolbox:
     host: azure.ai.toolbox

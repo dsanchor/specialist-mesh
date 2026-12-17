@@ -13,6 +13,15 @@ MUTATING_TOOLS = frozenset(
         "updatePaymentMethod",
     }
 )
+READ_TOOLS = frozenset(
+    {
+        "getInvoice",
+        "listInvoices",
+        "listCustomersWithPendingInvoices",
+        "getAccountBalance",
+        "getBillingHistory",
+    }
+)
 
 INSTRUCTIONS = """
 Role
