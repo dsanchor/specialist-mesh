@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import { resolveAgentEndpoint } from './config.mjs'
 import {
+  deduplicateFinalDelta,
   extractDelta,
   extractResponseMetadata,
   parseSseBlocks,
@@ -53,5 +54,13 @@ describe('Responses SSE parsing', () => {
       responseId: 'resp_123',
       outputText: 'Hello',
     })
+  })
+
+  it('suppresses a provider replay of the complete streamed text', () => {
+    const current = 'This response is long enough to reproduce the final replay.'
+
+    expect(deduplicateFinalDelta(current, current)).toBe('')
+    expect(deduplicateFinalDelta('a', 'a')).toBe('a')
+    expect(deduplicateFinalDelta(current, ' next')).toBe(' next')
   })
 })

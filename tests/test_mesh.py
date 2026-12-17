@@ -211,8 +211,9 @@ async def test_mesh_fast_paths_safe_billing_reads():
     billing = FakeAgent("billing_specialist")
     orchestrator = FakeAgent("orchestrator")
     executor = FakeReadExecutor()
+    router = FakeRouter(routing_decision())
     mesh = SpecialistMeshAgent(
-        router=FakeRouter(routing_decision()),
+        router=router,
         policy=RoutingPolicy(),
         orchestrator=orchestrator,
         specialists={
@@ -223,8 +224,12 @@ async def test_mesh_fast_paths_safe_billing_reads():
         },
         read_executors={"billing_specialist": executor},
     )
+    session = mesh.create_session()
 
-    response = await mesh.run("¿Qué clientes tenemos con facturas pendientes?")
+    response = await mesh.run(
+        "¿Qué clientes tienes con facturas impagadas?",
+        session=session,
+    )
 
     assert "Hay **1 cliente** con facturas pendientes" in response.text
     assert "cust_acme" in response.text
@@ -234,6 +239,13 @@ async def test_mesh_fast_paths_safe_billing_reads():
     assert executor.calls[0].name == "billing___listCustomersWithPendingInvoices"
     assert executor.calls[0].parse_arguments() == {}
     assert not orchestrator.messages
+    assert router.calls == 0
+
+    follow_up = await mesh.run("de cualquiera", session=session)
+
+    assert "cust_acme" in follow_up.text
+    assert len(executor.calls) == 2
+    assert router.calls == 0
     await mesh.close()
 
 
@@ -250,8 +262,9 @@ async def test_mesh_fast_paths_iam_permission_reads():
 
     iam = FakeAgent("iam_specialist")
     executor = FakeReadExecutor()
+    router = FakeRouter(routing_decision(participant="iam_specialist"))
     mesh = SpecialistMeshAgent(
-        router=FakeRouter(routing_decision(participant="iam_specialist")),
+        router=router,
         policy=RoutingPolicy(),
         orchestrator=FakeAgent("orchestrator"),
         specialists={
@@ -269,6 +282,7 @@ async def test_mesh_fast_paths_iam_permission_reads():
     assert "`admin`" in response.text
     assert "`billing:read`" in response.text
     assert not iam.messages
+    assert router.calls == 0
     await mesh.close()
 
 
@@ -366,7 +380,65 @@ async def test_mesh_publishes_specialist_text_before_child_finishes():
     await mesh.close()
 
 
-async def test_mesh_reuses_specialist_session_within_conversation():
+async def test_mesh_suppresses_replayed_complete_specialist_text():
+    full_text = (
+        "Esta respuesta completa es suficientemente larga para repetir la salida final."
+    )
+
+    class ReplayAgent(FakeAgent):
+        def run(self, messages=None, **kwargs):
+            self.messages.extend(messages or [])
+            final = AgentResponse(
+                messages=[
+                    Message(
+                        "assistant",
+                        [full_text],
+                        author_name=self.name,
+                    )
+                ]
+            )
+
+            async def updates():
+                yield AgentResponseUpdate(
+                    role="assistant",
+                    contents=[Content.from_text(full_text[:32])],
+                    author_name=self.name,
+                )
+                yield AgentResponseUpdate(
+                    role="assistant",
+                    contents=[Content.from_text(full_text[32:])],
+                    author_name=self.name,
+                )
+                yield AgentResponseUpdate(
+                    role="assistant",
+                    contents=[Content.from_text(full_text)],
+                    author_name=self.name,
+                )
+
+            return ResponseStream(updates(), finalizer=lambda _: final)
+
+    mesh = SpecialistMeshAgent(
+        router=FakeRouter(routing_decision()),
+        policy=RoutingPolicy(),
+        orchestrator=FakeAgent("orchestrator"),
+        specialists={
+            "billing_specialist": ReplayAgent("billing_specialist"),
+            "iam_specialist": FakeAgent("iam_specialist"),
+            "ticket_specialist": FakeAgent("ticket_specialist"),
+            "knowledge_specialist": FakeAgent("knowledge_specialist"),
+        },
+    )
+
+    stream = mesh.run("Get inv_001.", stream=True)
+    updates = [update async for update in stream]
+    final = await stream.get_final_response()
+
+    assert "".join(update.text for update in updates) == full_text
+    assert final.text == full_text
+    await mesh.close()
+
+
+async def test_mesh_uses_fresh_specialist_session_for_each_turn():
     class SessionAgent(FakeAgent):
         def run(self, messages=None, **kwargs):
             session = kwargs["session"]
@@ -393,8 +465,9 @@ async def test_mesh_reuses_specialist_session_within_conversation():
 
     first_session = billing.run_kwargs[-2]["session"]
     second_session = billing.run_kwargs[-1]["session"]
-    assert second_session.session_id == first_session.session_id
-    assert second_session.service_session_id == "billing-child-session"
+    assert second_session.session_id != first_session.session_id
+    assert first_session.service_session_id == "billing-child-session"
+    assert second_session.service_session_id is None
     await mesh.close()
 
 

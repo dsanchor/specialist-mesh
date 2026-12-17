@@ -483,7 +483,7 @@ Included UX:
 - streaming Markdown responses;
 - incremental specialist streaming to reduce time to first visible text;
 - deterministic fast paths for common Billing and IAM reads, bypassing a specialist model hop;
-- per-conversation specialist session reuse for follow-up requests;
+- fresh specialist sessions per delegated turn, with bounded handoff context;
 - copy, stop, retry, and clear-local-history controls;
 - human Approve/Reject cards for Billing, IAM, and Ticketing writes;
 - responsive navigation and accessible keyboard focus;

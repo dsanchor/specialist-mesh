@@ -1,6 +1,7 @@
 import { DefaultAzureCredential } from '@azure/identity'
 
 import {
+  deduplicateFinalDelta,
   extractApprovalRequest,
   extractCompletedText,
   extractDelta,
@@ -110,7 +111,7 @@ export class FoundryClient {
           approvalIds.add(approval.id)
           onApprovalRequest?.(approval)
         }
-        const delta = extractDelta(event)
+        const delta = deduplicateFinalDelta(text, extractDelta(event))
         if (delta) {
           text += delta
           onDelta(delta)
@@ -141,8 +142,9 @@ export class FoundryClient {
     if (buffer.trim()) {
       try {
         const event = parseSseEvent(buffer)
-        const delta = extractDelta(event)
+        const delta = deduplicateFinalDelta(text, extractDelta(event))
         if (delta) {
+          text += delta
           onDelta(delta)
         }
       } catch {

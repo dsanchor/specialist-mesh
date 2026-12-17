@@ -37,6 +37,16 @@ export function extractDelta(event) {
   return ''
 }
 
+export function deduplicateFinalDelta(currentText, delta) {
+  if (!delta) {
+    return ''
+  }
+  if (currentText.length >= 32 && delta === currentText) {
+    return ''
+  }
+  return delta
+}
+
 export function extractResponseMetadata(event) {
   if (!event?.data || typeof event.data !== 'object') {
     return {}

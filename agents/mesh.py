@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 from collections.abc import Callable, Collection, Mapping
 from typing import Any
 from uuid import uuid4
@@ -54,7 +55,46 @@ from .ticket import MUTATING_TOOLS as TICKET_MUTATING_TOOLS
 logger = logging.getLogger(__name__)
 HISTORY_STATE_KEY = "specialist_mesh.conversation"
 PENDING_APPROVAL_STATE_KEY = "specialist_mesh.pending_approval"
-SPECIALIST_SESSIONS_STATE_KEY = "specialist_mesh.specialist_sessions"
+
+MUTATION_PATTERN = re.compile(
+    r"\b(?:"
+    r"actualizar|actualiza|aplicar|aplica|asignar|asigna|anular|anula|"
+    r"borrar|borra|cambiar|cambia|cancelar|cancela|cerrar|cierra|crear|crea|"
+    r"desactivar|desactiva|deshabilitar|deshabilita|eliminar|elimina|"
+    r"habilitar|habilita|modificar|modifica|pagar|paga|reembolsar|reembolsa|"
+    r"resetear|restablecer|revocar|revoca|"
+    r"apply|assign|cancel|change|close|create|delete|disable|enable|modify|"
+    r"pay|refund|reset|revoke|update"
+    r")\b",
+    re.IGNORECASE,
+)
+READ_ONLY_PAYMENT_PHRASES = re.compile(
+    r"\b(?:impag(?:a|as|o|os)|no pagad(?:a|as|o|os)|por pagar|sin pagar|unpaid|overdue)\b",
+    re.IGNORECASE,
+)
+ALL_CLIENTS_FOLLOWUPS = frozenset(
+    {
+        "cualquiera",
+        "de cualquiera",
+        "todos",
+        "todas",
+        "de todos",
+        "todos los clientes",
+        "de todos los clientes",
+        "all",
+        "all customers",
+    }
+)
+
+
+def _looks_mutating(text: str) -> bool:
+    read_only_text = READ_ONLY_PAYMENT_PHRASES.sub("", text)
+    return MUTATION_PATTERN.search(read_only_text) is not None
+
+
+def _normalized_followup(text: str) -> str:
+    stripped = text.casefold().strip(" \t\r\n¿?¡!.;,")
+    return " ".join(stripped.split())
 
 
 ORCHESTRATOR_INSTRUCTIONS = """
@@ -272,11 +312,6 @@ class SpecialistMeshAgent(BaseAgent):
                 return self._response_stream(response)
 
             def persist_final_response(response: AgentResponse) -> None:
-                self._persist_specialist_session(
-                    session,
-                    participant,
-                    target_session,
-                )
                 self._update_pending_approval(
                     session,
                     participant,
@@ -341,11 +376,6 @@ class SpecialistMeshAgent(BaseAgent):
             function_invocation_kwargs=function_invocation_kwargs,
             client_kwargs=client_kwargs,
         )
-        self._persist_specialist_session(
-            session,
-            participant,
-            target_session,
-        )
         self._update_pending_approval(
             session,
             participant,
@@ -378,12 +408,20 @@ class SpecialistMeshAgent(BaseAgent):
         async def emit_target_updates():
             nonlocal final_response
             streamed_text: list[str] = []
+            published_text = ""
             async for update in stream:
                 if not update.text:
                     continue
+                update_text = update.text
+                if (
+                    len(published_text) >= 32
+                    and update_text == published_text
+                ):
+                    continue
                 streamed_text.append(update.text)
+                published_text += update_text
                 yield AgentResponseUpdate(
-                    contents=[Content.from_text(update.text)],
+                    contents=[Content.from_text(update_text)],
                     role=update.role or "assistant",
                     author_name=target.name,
                     agent_id=update.agent_id,
@@ -627,6 +665,25 @@ class SpecialistMeshAgent(BaseAgent):
                 "Approve or reject the pending operation before starting another request."
             )
 
+        direct_read_fast_path = self._match_direct_read_fast_path(
+            conversation_messages
+        )
+        if direct_read_fast_path is not None:
+            participant, _tool_name, _arguments = direct_read_fast_path
+            logger.info(
+                "Mesh deterministic read selected participant=%s tool=%s",
+                participant,
+                _tool_name,
+            )
+            return (
+                self._orchestrator,
+                [],
+                None,
+                conversation_messages,
+                participant,
+                direct_read_fast_path,
+            )
+
         decision = self._policy.apply(
             await self._router.decide(
                 build_decision_state(
@@ -657,7 +714,7 @@ class SpecialistMeshAgent(BaseAgent):
             return (
                 self._orchestrator,
                 target_messages,
-                session,
+                AgentSession(),
                 conversation_messages,
                 "orchestrator",
                 None,
@@ -675,10 +732,7 @@ class SpecialistMeshAgent(BaseAgent):
                 decision.participant,
                 read_fast_path,
             )
-        target_session = self._load_specialist_session(
-            session,
-            decision.participant,
-        )
+        target_session = AgentSession()
         envelope = build_handoff_envelope(
             conversation_messages,
             decision,
@@ -694,6 +748,41 @@ class SpecialistMeshAgent(BaseAgent):
             read_fast_path,
         )
 
+    def _match_direct_read_fast_path(
+        self,
+        conversation_messages: list[Message],
+    ) -> tuple[ParticipantName, str, dict[str, Any]] | None:
+        latest = latest_user_message(conversation_messages).text
+        direct = self._match_read_request(None, latest)
+        if direct is not None and direct[0] in self._read_executors:
+            return direct
+
+        if _normalized_followup(latest) not in ALL_CLIENTS_FOLLOWUPS:
+            return None
+        latest_index = next(
+            (
+                index
+                for index in range(len(conversation_messages) - 1, -1, -1)
+                if conversation_messages[index].role == "user"
+                and conversation_messages[index].text.strip() == latest.strip()
+            ),
+            len(conversation_messages) - 1,
+        )
+        for message in reversed(conversation_messages[:latest_index]):
+            if message.role != "user" or not message.text.strip():
+                continue
+            prior = self._match_read_request(
+                "billing_specialist",
+                message.text,
+            )
+            if (
+                prior is not None
+                and prior[1] == "billing___listCustomersWithPendingInvoices"
+                and prior[0] in self._read_executors
+            ):
+                return prior
+        return None
+
     def _match_read_fast_path(
         self,
         decision: RoutingDecision,
@@ -703,58 +792,51 @@ class SpecialistMeshAgent(BaseAgent):
             return None
         if decision.participant not in self._read_executors:
             return None
+        return self._match_read_request(decision.participant, request_text)
 
-        lowered = request_text.casefold()
-        mutation_terms = (
-            "anul",
-            "aplic",
-            "assign",
-            "asign",
-            "borr",
-            "cancel",
-            "cancela",
-            "cerr",
-            "change ",
-            "close ",
-            "crea ",
-            "create",
-            "delete",
-            "desactiv",
-            "deshabilit",
-            "disable",
-            "elimin",
-            "enable",
-            "habilit",
-            "modific",
-            "pag",
-            "pay ",
-            "refund",
-            "reembols",
-            "remov",
-            "reset",
-            "revoc",
-            "revoke",
-            "update",
-            "actualiz",
-        )
-        if any(term in lowered for term in mutation_terms):
+    @staticmethod
+    def _match_read_request(
+        participant: ParticipantName | None,
+        request_text: str,
+    ) -> tuple[ParticipantName, str, dict[str, Any]] | None:
+        if _looks_mutating(request_text):
             return None
-
+        lowered = request_text.casefold()
         entities = extract_entities(request_text)
         customer_id = entities.get("customer_id")
         invoice_id = entities.get("invoice_id")
         user_id = entities.get("user_id")
 
-        if decision.participant == "billing_specialist":
+        if participant in (None, "billing_specialist"):
             asks_for_customers = any(
                 term in lowered
                 for term in ("clientes", "customers", "qué cliente", "que cliente")
             )
             asks_for_pending = any(
                 term in lowered
-                for term in ("pendiente", "abierta", "open", "outstanding")
+                for term in (
+                    "abierta",
+                    "impag",
+                    "moros",
+                    "open",
+                    "outstanding",
+                    "overdue",
+                    "pendiente",
+                    "por pagar",
+                    "sin pagar",
+                    "unpaid",
+                    "vencid",
+                )
             )
-            if asks_for_customers and asks_for_pending and customer_id is None:
+            has_invoice_domain = any(
+                term in lowered for term in ("factura", "invoice", "billing")
+            )
+            if (
+                asks_for_customers
+                and asks_for_pending
+                and has_invoice_domain
+                and customer_id is None
+            ):
                 return (
                     "billing_specialist",
                     "billing___listCustomersWithPendingInvoices",
@@ -796,7 +878,7 @@ class SpecialistMeshAgent(BaseAgent):
                     arguments,
                 )
 
-        if decision.participant == "iam_specialist" and user_id:
+        if participant in (None, "iam_specialist") and user_id:
             if any(
                 term in lowered
                 for term in ("permisos", "permissions", "roles")
@@ -861,42 +943,6 @@ class SpecialistMeshAgent(BaseAgent):
             for message in messages
             if message.role in {"user", "assistant"} and message.text.strip()
         ][-12:]
-
-    @staticmethod
-    def _load_specialist_session(
-        session: AgentSession | None,
-        participant: ParticipantName,
-    ) -> AgentSession:
-        if session is None:
-            return AgentSession()
-        stored = session.state.get(SPECIALIST_SESSIONS_STATE_KEY, {})
-        if not isinstance(stored, dict):
-            raise ValueError("Stored Specialist Mesh specialist sessions are invalid.")
-        serialized_session = stored.get(participant)
-        if serialized_session is None:
-            return AgentSession()
-        if not isinstance(serialized_session, dict):
-            raise ValueError("Stored Specialist Mesh specialist session is invalid.")
-        try:
-            return AgentSession.from_dict(serialized_session)
-        except (KeyError, TypeError, ValueError) as exc:
-            raise ValueError("Stored Specialist Mesh specialist session is invalid.") from exc
-
-    @staticmethod
-    def _persist_specialist_session(
-        session: AgentSession | None,
-        participant: ParticipantName,
-        target_session: AgentSession | None,
-    ) -> None:
-        if session is None or target_session is None or participant == "orchestrator":
-            return
-        stored = session.state.get(SPECIALIST_SESSIONS_STATE_KEY, {})
-        if not isinstance(stored, dict):
-            raise ValueError("Stored Specialist Mesh specialist sessions are invalid.")
-        session.state[SPECIALIST_SESSIONS_STATE_KEY] = {
-            **stored,
-            participant: target_session.to_dict(),
-        }
 
     @staticmethod
     def _load_pending_approval(
