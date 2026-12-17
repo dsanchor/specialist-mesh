@@ -38,6 +38,7 @@ async def main() -> None:
     try:
         server = ResponsesHostServer(
             agent,
+            history_source="agent_managed",
             on_shutdown=agent.close,
         )
         await server.run_async()

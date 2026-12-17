@@ -1,24 +1,22 @@
 from __future__ import annotations
 
+import logging
 import os
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Collection, Sequence
 from typing import Any, Literal
 
 from agent_framework import (
     Agent,
-    AgentContext,
-    AgentMiddleware,
-    AgentResponse,
-    AgentResponseUpdate,
+    Content,
     FunctionInvocationContext,
     FunctionMiddleware,
-    Message,
     MiddlewareTermination,
 )
 from agent_framework.foundry import FoundryChatClient, FoundryToolbox
 from azure.core.credentials import TokenCredential
 
 ApprovalMode = Literal["always_require", "never_require"]
+logger = logging.getLogger(__name__)
 
 
 class MutationPolicyMiddleware(FunctionMiddleware):
@@ -40,21 +38,53 @@ class MutationPolicyMiddleware(FunctionMiddleware):
         await call_next()
 
 
-class LocalToolApprovalMiddleware(AgentMiddleware):
+class HumanApprovalMiddleware(FunctionMiddleware):
+    def __init__(self, mutating_tools: Sequence[str]) -> None:
+        self._mutating_tools = frozenset(name.casefold() for name in mutating_tools)
+
     async def process(
         self,
-        context: AgentContext,
+        context: FunctionInvocationContext,
         call_next,
     ) -> None:
-        _normalize_approval_messages(context.messages)
-        if context.session is not None:
-            _normalize_approval_state(context.session.state)
-        if context.stream:
-            context.stream_update_transforms.append(_normalize_approval_update)
-            context.stream_result_transforms.append(_normalize_approval_response)
-        await call_next()
-        if not context.stream and isinstance(context.result, AgentResponse):
-            context.result = _normalize_approval_response(context.result)
+        function_name = context.function.name
+        if not self._is_mutating(function_name):
+            await call_next()
+            return
+
+        approval_response = context.metadata.get("approval_response")
+        if approval_response is not None:
+            if (
+                approval_response.type != "function_approval_response"
+                or approval_response.approved is not True
+            ):
+                raise MiddlewareTermination(
+                    result="The human approval was not granted; no external change was performed."
+                )
+            logger.info("Specialist approval granted for tool=%s", function_name)
+            await call_next()
+            return
+
+        call_id = context.metadata.get("call_id")
+        occurrence_id = context.metadata.get("function_call_occurrence_id")
+        if not isinstance(call_id, str) or not call_id:
+            raise RuntimeError(f"Tool {function_name!r} is missing its provider call ID.")
+        if not isinstance(occurrence_id, str) or not occurrence_id:
+            occurrence_id = call_id
+        function_call = Content.from_function_call(
+            call_id,
+            function_name,
+            id=occurrence_id,
+            arguments=dict(context.arguments),
+        )
+        context.result = Content.from_function_approval_request(
+            occurrence_id,
+            function_call,
+        )
+
+    def _is_mutating(self, tool_name: str) -> bool:
+        normalized_name = tool_name.casefold().rsplit("___", 1)[-1]
+        return any(name in normalized_name for name in self._mutating_tools)
 
 
 def create_toolbox_agent(
@@ -77,17 +107,18 @@ def create_toolbox_agent(
     )
     middleware: list[Any] = []
     if mutating_tools:
-        middleware.append(LocalToolApprovalMiddleware())
-    if mutating_tools and not _environment_flag(
-        "ALLOW_MUTATING_OPERATIONS",
-        default=False,
-    ):
-        middleware.append(MutationPolicyMiddleware(tuple(mutating_tools)))
+        if not _environment_flag(
+            "ALLOW_MUTATING_OPERATIONS",
+            default=False,
+        ):
+            middleware.append(MutationPolicyMiddleware(tuple(mutating_tools)))
+        else:
+            middleware.append(HumanApprovalMiddleware(tuple(mutating_tools)))
 
     toolbox = FoundryToolbox(
         credential,
         name=toolbox_name,
-        approval_mode=approval_mode or mutation_approval_policy(mutating_tools),
+        approval_mode=approval_mode or "never_require",
         load_prompts=False,
     )
     return Agent(
@@ -99,72 +130,6 @@ def create_toolbox_agent(
         middleware=middleware or None,
         default_options={"store": False},
     )
-
-
-def mutation_approval_policy(
-    mutating_tools: Collection[str],
-) -> Callable[[Any], ApprovalMode]:
-    names = frozenset(name.casefold() for name in mutating_tools)
-
-    def resolve(item: Any) -> ApprovalMode:
-        tool_name = getattr(item, "name", "")
-        if not isinstance(tool_name, str):
-            return "never_require"
-        normalized_name = tool_name.casefold().rsplit("___", 1)[-1]
-        return (
-            "always_require"
-            if any(name in normalized_name for name in names)
-            else "never_require"
-        )
-
-    return resolve
-
-
-def _normalize_approval_update(update: AgentResponseUpdate) -> AgentResponseUpdate:
-    for content in update.contents:
-        _normalize_approval_content(content)
-    return update
-
-
-def _normalize_approval_response(response: AgentResponse) -> AgentResponse:
-    _normalize_approval_messages(response.messages)
-    return response
-
-
-def _normalize_approval_messages(messages: Sequence[Message]) -> None:
-    for message in messages:
-        for content in message.contents:
-            _normalize_approval_content(content)
-
-
-def _normalize_approval_state(value: Any) -> None:
-    if isinstance(value, Message):
-        _normalize_approval_messages([value])
-        return
-    if isinstance(value, dict):
-        for item in value.values():
-            _normalize_approval_state(item)
-        return
-    if isinstance(value, (list, tuple)):
-        for item in value:
-            _normalize_approval_state(item)
-        return
-    if hasattr(value, "contents"):
-        _normalize_approval_messages(value.contents)
-        return
-    if hasattr(value, "type"):
-        _normalize_approval_content(value)
-
-
-def _normalize_approval_content(content: Any) -> None:
-    if content.type not in {
-        "function_approval_request",
-        "function_approval_response",
-    }:
-        return
-    function_call = content.function_call
-    if function_call is not None:
-        function_call.hosted = False
 
 
 def _required_environment(name: str) -> str:

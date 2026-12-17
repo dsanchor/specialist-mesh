@@ -1,12 +1,11 @@
 from types import SimpleNamespace
 
 import pytest
-from agent_framework import AgentResponse, Content, Message, MiddlewareTermination
+from agent_framework import Content, MiddlewareTermination
 
 from agents.common import (
-    LocalToolApprovalMiddleware,
+    HumanApprovalMiddleware,
     MutationPolicyMiddleware,
-    mutation_approval_policy,
 )
 
 
@@ -46,30 +45,15 @@ async def test_mutation_middleware_allows_read_tools():
     assert called
 
 
-def test_mutating_tools_require_approval_while_reads_do_not():
-    policy = mutation_approval_policy(("createInvoice", "cancelInvoice", "create"))
-
-    assert policy(SimpleNamespace(name="billing___cancelInvoice")) == "always_require"
-    assert policy(SimpleNamespace(name="github_issues___create_issue")) == "always_require"
-    assert policy(SimpleNamespace(name="billing___getInvoice")) == "never_require"
-
-
-async def test_local_approval_middleware_clears_hosted_marker():
-    function_call = Content.from_function_call(
-        "call-id",
-        "billing___cancelInvoice",
-        id="approval-id",
-        hosted=True,
-    )
-    request = Content.from_function_approval_request("approval-id", function_call)
-    response = AgentResponse(messages=[Message("assistant", [request])])
+async def test_human_approval_middleware_pauses_mutating_tool():
     context = SimpleNamespace(
-        messages=[],
-        stream=False,
-        session=SimpleNamespace(state={"tool_approval": request}),
-        result=response,
-        stream_update_transforms=[],
-        stream_result_transforms=[],
+        function=SimpleNamespace(name="billing___cancelInvoice"),
+        arguments={"invoice_id": "inv_001"},
+        metadata={
+            "call_id": "call-id",
+            "function_call_occurrence_id": "approval-id",
+        },
+        result=None,
     )
     called = False
 
@@ -77,7 +61,36 @@ async def test_local_approval_middleware_clears_hosted_marker():
         nonlocal called
         called = True
 
-    await LocalToolApprovalMiddleware().process(context, call_next)
+    await HumanApprovalMiddleware(("cancelInvoice",)).process(context, call_next)
+
+    assert not called
+    assert context.result.type == "function_approval_request"
+    assert context.result.id == "approval-id"
+    assert context.result.function_call.call_id == "call-id"
+
+
+async def test_human_approval_middleware_executes_after_approval():
+    function_call = Content.from_function_call(
+        "call-id",
+        "billing___cancelInvoice",
+        id="approval-id",
+        arguments={"invoice_id": "inv_001"},
+    )
+    request = Content.from_function_approval_request("approval-id", function_call)
+    context = SimpleNamespace(
+        function=SimpleNamespace(name="billing___cancelInvoice"),
+        arguments={"invoice_id": "inv_001"},
+        metadata={"approval_response": request.to_function_approval_response(True)},
+        result=None,
+    )
+    called = False
+
+    async def call_next():
+        nonlocal called
+        called = True
+
+    await HumanApprovalMiddleware(("cancelInvoice",)).process(context, call_next)
 
     assert called
-    assert request.function_call.hosted is False
+
+

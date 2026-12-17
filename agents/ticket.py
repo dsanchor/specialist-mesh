@@ -33,6 +33,8 @@ Labels
 
 Rules
 - Do not invent issue numbers, URLs, labels, or results.
+- For a complete mutating request, call the matching tool and let the host present the approval.
+  Do not replace the platform approval request with a natural-language confirmation question.
 - Before a mutating operation, retain the platform approval when one is required.
 - Include only relevant reproduction steps, expected behavior, observed behavior, and evidence.
 - Return the issue number, title, URL, state, and labels returned by GitHub.
