@@ -385,12 +385,14 @@ The script is designed to be rerunnable. It:
 5. performs health checks against both tool APIs;
 6. creates/updates the Azure AI Search index;
 7. creates Foundry connections for Billing MCP, IAM MCP, GitHub MCP, and Search;
-8. deploys and publishes the current version of all four Toolboxes;
-9. deploys the four specialist Hosted Agents;
-10. deploys the `specialist-mesh` Hosted Agent;
-11. deploys the public React chat UI;
-12. grants its Managed Identity `Foundry Agent Consumer` on the project;
-13. runs one non-mutating smoke test.
+8. verifies the Foundry `AppInsights` project connection and grants the signed-in
+   user `Log Analytics Reader` when possible;
+9. deploys and publishes the current version of all four Toolboxes;
+10. deploys the four specialist Hosted Agents;
+11. deploys the `specialist-mesh` Hosted Agent;
+12. deploys the public React chat UI;
+13. grants its Managed Identity `Foundry Agent Consumer` on the project;
+14. runs one non-mutating smoke test.
 
 Useful flags:
 
@@ -625,6 +627,10 @@ The Foundry Toolboxes connect to the deployment-specific MCP URL with a Foundry 
 - The IAM API never returns a password, hash, or temporary password.
 - The tool APIs use one replica so the in-memory demo state remains deterministic.
 - All Container Apps use `minReplicas=1` and `maxReplicas=1`.
+- Foundry server-side traces flow to the dedicated workspace-backed Application
+  Insights component through the project `AppInsights` connection. Trace structure,
+  tool calls, errors, and latency are collected while `ENABLE_SENSITIVE_DATA=false`
+  remains the default.
 - Production workloads should use persistent storage, managed identity, private networking, RBAC,
   idempotency keys, durable audit storage, and an authenticated approval identity.
 

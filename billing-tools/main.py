@@ -76,6 +76,19 @@ class InvoiceListResponse(BaseModel):
     invoices: list[InvoiceRecord]
 
 
+class PendingCustomerInvoices(BaseModel):
+    customer_id: str
+    pending_invoice_count: int
+    outstanding_totals: dict[str, float]
+    invoices: list[InvoiceRecord]
+
+
+class PendingCustomersResponse(BaseModel):
+    customer_count: int
+    customers: list[PendingCustomerInvoices]
+    retrieved_at: str = Field(default_factory=timestamp)
+
+
 class BalanceResponse(BaseModel):
     customer_id: str
     balance: float
@@ -333,6 +346,50 @@ async def list_invoices(
         )
 
 
+@protected.get(
+    "/customers/pending-invoices",
+    response_model=PendingCustomersResponse,
+    tags=["Customers"],
+    operation_id="listCustomersWithPendingInvoices",
+)
+async def list_customers_with_pending_invoices() -> PendingCustomersResponse:
+    with STORE.lock:
+        pending_by_customer: dict[str, list[InvoiceRecord]] = {}
+        for invoice in STORE.invoices.values():
+            if invoice.status != "open":
+                continue
+            pending_by_customer.setdefault(invoice.customer_id, []).append(
+                invoice.model_copy()
+            )
+
+        customers = []
+        for customer_id, invoices in sorted(pending_by_customer.items()):
+            totals: dict[str, float] = {}
+            for invoice in invoices:
+                totals[invoice.currency] = round(
+                    totals.get(invoice.currency, 0.0) + invoice.amount,
+                    2,
+                )
+            customers.append(
+                PendingCustomerInvoices(
+                    customer_id=customer_id,
+                    pending_invoice_count=len(invoices),
+                    outstanding_totals=totals,
+                    invoices=sorted(
+                        invoices,
+                        key=lambda invoice: (
+                            invoice.due_date or "",
+                            invoice.invoice_id,
+                        ),
+                    ),
+                )
+            )
+        return PendingCustomersResponse(
+            customer_count=len(customers),
+            customers=customers,
+        )
+
+
 @protected.post(
     "/invoices/{invoice_id}/cancel",
     response_model=InvoiceRecord,
@@ -528,6 +585,17 @@ async def list_invoices_tool(
     status: str | None = None,
 ) -> dict[str, object]:
     return (await list_invoices(customer_id, status)).model_dump(mode="json")
+
+
+@mcp_server.tool(
+    name="listCustomersWithPendingInvoices",
+    description=(
+        "List every customer with at least one open invoice, including pending "
+        "invoice IDs, due dates, and totals by currency."
+    ),
+)
+async def list_customers_with_pending_invoices_tool() -> dict[str, object]:
+    return (await list_customers_with_pending_invoices()).model_dump(mode="json")
 
 
 @mcp_server.tool(

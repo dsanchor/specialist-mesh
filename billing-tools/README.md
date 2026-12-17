@@ -21,6 +21,7 @@ POST /mcp
 POST /invoices
 GET  /invoices/{invoice_id}
 POST /invoices/{invoice_id}/cancel
+GET  /customers/pending-invoices
 GET  /customers/{customer_id}/invoices?status=open
 PUT  /customers/{customer_id}/billing-address
 GET  /customers/{customer_id}/balance

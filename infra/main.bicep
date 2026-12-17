@@ -47,6 +47,41 @@ var deployments deploymentType[] = [
   }
 ]
 
+var logAnalyticsWorkspaceName = '${foundryAccountName}-logs'
+var applicationInsightsName = '${foundryAccountName}-insights'
+var applicationInsightsConnectionName = '${foundryProjectName}-appinsights'
+
+resource logAnalyticsWorkspace 'Microsoft.OperationalInsights/workspaces@2025-02-01' = {
+  name: logAnalyticsWorkspaceName
+  location: location
+  tags: tags
+  properties: {
+    retentionInDays: 30
+    sku: {
+      name: 'PerGB2018'
+    }
+    publicNetworkAccessForIngestion: 'Enabled'
+    publicNetworkAccessForQuery: 'Enabled'
+  }
+}
+
+resource applicationInsights 'Microsoft.Insights/components@2020-02-02' = {
+  name: applicationInsightsName
+  location: location
+  kind: 'web'
+  tags: tags
+  properties: {
+    Application_Type: 'web'
+    Flow_Type: 'Bluefield'
+    Request_Source: 'rest'
+    WorkspaceResourceId: logAnalyticsWorkspace.id
+    IngestionMode: 'LogAnalytics'
+    DisableLocalAuth: false
+    publicNetworkAccessForIngestion: 'Enabled'
+    publicNetworkAccessForQuery: 'Enabled'
+  }
+}
+
 resource account 'Microsoft.CognitiveServices/accounts@2025-06-01' = {
   name: foundryAccountName
   location: location
@@ -89,6 +124,36 @@ resource account 'Microsoft.CognitiveServices/accounts@2025-06-01' = {
     dependsOn: [
       modelDeployments
     ]
+
+    resource appInsightsConnection 'connections' = {
+      name: applicationInsightsConnectionName
+      properties: {
+        category: 'AppInsights'
+        target: applicationInsights.id
+        authType: 'ApiKey'
+        isSharedToAll: true
+        credentials: {
+          key: applicationInsights.properties.ConnectionString
+        }
+        metadata: {
+          ApiType: 'Azure'
+          ResourceId: applicationInsights.id
+        }
+      }
+    }
+  }
+}
+
+resource projectApplicationInsightsReader 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(applicationInsights.id, account::project.id, 'Reader')
+  scope: applicationInsights
+  properties: {
+    principalId: account::project.identity.principalId
+    principalType: 'ServicePrincipal'
+    roleDefinitionId: subscriptionResourceId(
+      'Microsoft.Authorization/roleDefinitions',
+      'acdd72a7-3385-48ef-bd42-f606fba81ae7'
+    )
   }
 }
 
@@ -98,7 +163,7 @@ output AZURE_AI_PROJECT_NAME string = foundryProjectName
 output AZURE_AI_PROJECT_ID string = account::project.id
 output FOUNDRY_PROJECT_ENDPOINT string = 'https://${account.name}.services.ai.azure.com/api/projects/${foundryProjectName}'
 output AZURE_FOUNDRY_RESOURCE_ENDPOINT string = 'https://${account.name}.services.ai.azure.com'
-output AZURE_AI_PROJECT_APPINSIGHTS_CONNECTION_NAME string = ''
-output AZURE_APPLICATION_INSIGHTS_RESOURCE_ID string = ''
-output AZURE_APPLICATION_INSIGHTS_APP_ID string = ''
-output AZURE_LOG_ANALYTICS_WORKSPACE_RESOURCE_ID string = ''
+output AZURE_AI_PROJECT_APPINSIGHTS_CONNECTION_NAME string = applicationInsightsConnectionName
+output AZURE_APPLICATION_INSIGHTS_RESOURCE_ID string = applicationInsights.id
+output AZURE_APPLICATION_INSIGHTS_APP_ID string = applicationInsights.properties.AppId
+output AZURE_LOG_ANALYTICS_WORKSPACE_RESOURCE_ID string = logAnalyticsWorkspace.id

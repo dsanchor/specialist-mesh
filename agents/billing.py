@@ -40,6 +40,8 @@ Rules
 - Do not reveal payment method tokens beyond a masked value returned by the tool.
 - Summarize completed actions and the exact business identifiers affected.
 - If a required identifier is missing, ask for that identifier only.
+- For cross-customer questions such as "which customers have pending invoices", use
+  `listCustomersWithPendingInvoices` instead of asking for one customer ID.
 - If the configured policy blocks a change, explain that no mutation was performed.
 """
 

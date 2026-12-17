@@ -104,9 +104,48 @@ async def test_billing_mcp_server_exposes_read_and_write_tools(monkeypatch):
         {"customer_id": "cust_acme"},
     )
 
-    assert {"getAccountBalance", "createInvoice", "cancelInvoice", "applyPayment"} <= names
+    assert {
+        "getAccountBalance",
+        "listCustomersWithPendingInvoices",
+        "createInvoice",
+        "cancelInvoice",
+        "applyPayment",
+    } <= names
     assert result.is_error is False
     assert result.structured_content["customer_id"] == "cust_acme"
+
+
+def test_billing_lists_customers_with_pending_invoices(billing_client):
+    response = billing_client.get(
+        "/customers/pending-invoices",
+        headers={"X-Tool-Key": "test-tool-key"},
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["customer_count"] == 3
+    assert {
+        customer["customer_id"] for customer in payload["customers"]
+    } == {"cust_acme", "cust_globex", "cust_wayne"}
+    assert all(
+        invoice["status"] == "open"
+        for customer in payload["customers"]
+        for invoice in customer["invoices"]
+    )
+    assert all(customer["pending_invoice_count"] > 0 for customer in payload["customers"])
+
+
+async def test_billing_mcp_lists_all_pending_customers(monkeypatch):
+    monkeypatch.setenv("TOOL_API_KEY", "test-tool-key")
+    module = load_service("billing_pending_mcp_test", ROOT / "billing-tools/main.py")
+
+    result = await module.mcp_server.call_tool(
+        "listCustomersWithPendingInvoices",
+        {},
+    )
+
+    assert result.is_error is False
+    assert result.structured_content["customer_count"] == 3
 
 
 def test_iam_profile_never_exposes_password_fields(iam_client):

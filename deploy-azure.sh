@@ -216,6 +216,49 @@ fi
 azd_foundry env set AZURE_FOUNDRY_RESOURCE_ENDPOINT \
   "$AZURE_FOUNDRY_RESOURCE_ENDPOINT"
 
+APPLICATION_INSIGHTS_RESOURCE_ID="$(
+  get_azd_value AZURE_APPLICATION_INSIGHTS_RESOURCE_ID
+)"
+if [[ "$APPLICATION_INSIGHTS_RESOURCE_ID" == \
+  /subscriptions/*/providers/Microsoft.Insights/components/* ]]; then
+  APPLICATION_INSIGHTS_CONNECTION_NAME="$(
+    get_azd_value AZURE_AI_PROJECT_APPINSIGHTS_CONNECTION_NAME
+  )"
+  [[ -n "$APPLICATION_INSIGHTS_CONNECTION_NAME" ]] || \
+    fail "AZURE_AI_PROJECT_APPINSIGHTS_CONNECTION_NAME was not produced by azd."
+  azd_foundry ai connection show "$APPLICATION_INSIGHTS_CONNECTION_NAME" \
+    --project-endpoint "$FOUNDRY_PROJECT_ENDPOINT" \
+    --output json >/dev/null
+
+  VIEWER_OBJECT_ID="${APPLICATION_INSIGHTS_VIEWER_OBJECT_ID:-}"
+  if [[ -z "$VIEWER_OBJECT_ID" ]]; then
+    VIEWER_OBJECT_ID="$(az ad signed-in-user show \
+      --query id \
+      --output tsv 2>/dev/null || true)"
+  fi
+  if [[ -n "$VIEWER_OBJECT_ID" ]]; then
+    assignment_count="$(az role assignment list \
+      --assignee "$VIEWER_OBJECT_ID" \
+      --scope "$APPLICATION_INSIGHTS_RESOURCE_ID" \
+      --role "Log Analytics Reader" \
+      --query 'length(@)' \
+      --output tsv)"
+    if [[ "$assignment_count" -eq 0 ]]; then
+      az role assignment create \
+        --assignee-object-id "$VIEWER_OBJECT_ID" \
+        --assignee-principal-type User \
+        --role "Log Analytics Reader" \
+        --scope "$APPLICATION_INSIGHTS_RESOURCE_ID" \
+        --output none
+      log "Granted Log Analytics Reader to the current user on Application Insights."
+    fi
+  else
+    log "Application Insights viewer RBAC was not changed; no user principal was available."
+  fi
+else
+  log "Application Insights was not provisioned in this deployment."
+fi
+
 if [[ -z "${TOOL_API_KEY:-}" || "${TOOL_API_KEY:-}" == "replace-with-a-long-random-value" ]]; then
   TOOL_API_KEY="$(get_azd_value TOOL_API_KEY)"
 fi
@@ -575,6 +618,10 @@ printf 'Billing image:   %s\n' "$BILLING_TOOLS_IMAGE"
 printf 'Billing tools:   %s\n' "$BILLING_TOOLS_URL"
 printf 'IAM image:       %s\n' "$IAM_TOOLS_IMAGE"
 printf 'IAM tools:       %s\n' "$IAM_TOOLS_URL"
+if [[ "$APPLICATION_INSIGHTS_RESOURCE_ID" == \
+  /subscriptions/*/providers/Microsoft.Insights/components/* ]]; then
+  printf 'App Insights:    %s\n' "$APPLICATION_INSIGHTS_RESOURCE_ID"
+fi
 if [[ "$SKIP_WEB" == false ]]; then
   printf 'Web image:       %s\n' "$WEB_IMAGE"
   printf 'Web URL:         %s\n' "$WEB_URL"
