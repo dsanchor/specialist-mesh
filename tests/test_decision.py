@@ -35,6 +35,7 @@ def test_decision_router_uses_bounded_rate_limit_retries(monkeypatch):
     monkeypatch.setenv("AZURE_FOUNDRY_RESOURCE_ENDPOINT", "https://example.test")
     monkeypatch.setenv("AZURE_DECISION_DEPLOYMENT_NAME", "decision")
     monkeypatch.setenv("AZURE_DECISION_TIMEOUT_SECONDS", "45")
+    monkeypatch.setenv("AZURE_DECISION_RETRY_TIMEOUT_SECONDS", "90")
     monkeypatch.setattr(decision_module, "AsyncTypeSafeClient", FakeClient)
 
     DecisionRouter.from_environment(object())
@@ -42,7 +43,7 @@ def test_decision_router_uses_bounded_rate_limit_retries(monkeypatch):
     retry = captured["retry"]
     assert retry.max_retries == 5
     assert retry.respect_retry_after is True
-    assert retry.timeout == 45
+    assert retry.timeout == 90
 
 
 async def test_decision_router_returns_structured_choice_and_auxiliary_probabilities():

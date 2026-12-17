@@ -97,7 +97,8 @@ reasoning. The application applies:
 - `ROUTING_MIN_MARGIN`;
 - `ROUTING_CLARIFICATION_THRESHOLD`;
 - `ROUTING_MUTATION_THRESHOLD`;
-- `ALLOW_MUTATING_OPERATIONS`.
+- `ALLOW_MUTATING_OPERATIONS`;
+- `AZURE_DECISION_RETRY_TIMEOUT_SECONDS`.
 
 Low-confidence, ambiguous, abstaining, or policy-blocked decisions go to the orchestrator. Model
 scores do not authorize a tool call or approve a mutation.
@@ -451,10 +452,11 @@ ALLOW_MUTATING_OPERATIONS=true
 ```
 
 The Decision router may send a mutating request to Billing, IAM, or Ticketing, but each specialist's
-Toolbox policy marks known mutating tools as `always_require`. Foundry returns an
-`mcp_approval_request`, the mesh persists the bound child-agent session, and the public chat UI shows
-Approve/Reject controls. The tool executes only after Foundry receives a matching
-`mcp_approval_response` in that conversation. Rejecting the request performs no operation.
+function middleware pauses known mutating tools and returns an `mcp_approval_request`; the mesh
+persists the exact participant, tool name, and arguments in the Foundry session. The public chat UI
+shows Approve/Reject controls. Approval executes only that recorded call through the corresponding
+Toolbox, using the mesh Managed Identity, and then summarizes the tool result. Rejecting the request
+performs no operation.
 
 Reads remain immediate. Sensitive arguments such as tokens and passwords are redacted before
 approval details are sent to the browser. Set `ALLOW_MUTATING_OPERATIONS=false` for a full

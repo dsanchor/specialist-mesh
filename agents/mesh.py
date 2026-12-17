@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from typing import Any
 from uuid import uuid4
 
@@ -14,22 +15,29 @@ from agent_framework import (
     AgentRunInputs,
     AgentSession,
     BaseAgent,
+    Content,
     Message,
     ResponseStream,
     normalize_messages,
 )
-from agent_framework.foundry import FoundryAgent, FoundryChatClient
+from agent_framework._tools import (  # pyright: ignore[reportPrivateUsage]
+    _store_pending_approval_requests,
+)
+from agent_framework.foundry import FoundryAgent, FoundryChatClient, FoundryToolbox
 from azure.core.credentials import TokenCredential
 from azure.identity import DefaultAzureCredential
 
+from .billing import MUTATING_TOOLS as BILLING_MUTATING_TOOLS
 from .context import (
     build_decision_state,
     build_handoff_envelope,
     handoff_message,
 )
 from .decision import DecisionRouter, RoutingPolicy
+from .iam import MUTATING_TOOLS as IAM_MUTATING_TOOLS
 from .models import ParticipantName, RoutingDecision
 from .request_context import platform_client_kwargs
+from .ticket import MUTATING_TOOLS as TICKET_MUTATING_TOOLS
 
 logger = logging.getLogger(__name__)
 HISTORY_STATE_KEY = "specialist_mesh.conversation"
@@ -59,6 +67,74 @@ Rules
 """
 
 
+class ApprovedToolboxExecutor:
+    def __init__(
+        self,
+        credential: TokenCredential,
+        *,
+        project_endpoint: str,
+        toolbox_name: str,
+        allowed_tools: Collection[str],
+    ) -> None:
+        self._credential = credential
+        self._project_endpoint = project_endpoint.rstrip("/")
+        self._toolbox_name = toolbox_name
+        self._allowed_tools = frozenset(name.casefold() for name in allowed_tools)
+
+    async def execute(self, function_call: Content) -> Any:
+        function_name = function_call.name
+        normalized_name = (
+            function_name.casefold().rsplit("___", 1)[-1]
+            if isinstance(function_name, str)
+            else ""
+        )
+        if (
+            not isinstance(function_name, str)
+            or not any(name in normalized_name for name in self._allowed_tools)
+        ):
+            raise ValueError(f"Approved tool {function_name!r} is not allowed for this specialist.")
+        arguments = function_call.parse_arguments() or {}
+        toolbox = FoundryToolbox(
+            self._credential,
+            name=self._toolbox_name,
+            url=(
+                f"{self._project_endpoint}/toolboxes/{self._toolbox_name}"
+                "/mcp?api-version=v1"
+            ),
+            approval_mode="never_require",
+            load_prompts=False,
+        )
+        await toolbox.connect()
+        try:
+            function = next(
+                (
+                    candidate
+                    for candidate in toolbox.functions
+                    if candidate.name.casefold() == function_name.casefold()
+                ),
+                None,
+            )
+            if function is None:
+                raise ValueError(
+                    f"Approved tool {function_name!r} is not available in "
+                    f"{self._toolbox_name!r}."
+                )
+            result = await function.invoke(
+                arguments=arguments,
+                tool_call_id=function_call.call_id,
+            )
+            if isinstance(result, list):
+                return [
+                    item.to_dict() if hasattr(item, "to_dict") else item
+                    for item in result
+                ]
+            if hasattr(result, "to_dict"):
+                return result.to_dict()
+            return result
+        finally:
+            await toolbox.close()
+
+
 class SpecialistMeshAgent(BaseAgent):
     def __init__(
         self,
@@ -67,6 +143,7 @@ class SpecialistMeshAgent(BaseAgent):
         policy: RoutingPolicy,
         orchestrator: Agent,
         specialists: Mapping[ParticipantName, Any],
+        approval_executors: Mapping[ParticipantName, ApprovedToolboxExecutor] | None = None,
         credential: TokenCredential | None = None,
         max_context_messages: int = 6,
     ) -> None:
@@ -82,6 +159,7 @@ class SpecialistMeshAgent(BaseAgent):
         self._policy = policy
         self._orchestrator = orchestrator
         self._specialists = dict(specialists)
+        self._approval_executors = dict(approval_executors or {})
         self._credential = credential
         self._max_context_messages = max_context_messages
         self._opened = False
@@ -134,34 +212,38 @@ class SpecialistMeshAgent(BaseAgent):
             )
 
         async def get_stream() -> ResponseStream:
-            (
-                target,
-                target_messages,
-                target_session,
-                conversation_messages,
-                participant,
-            ) = await self._prepare_target(
-                normalized,
-                session=session,
-            )
-            response = await self._invoke_target_buffered(
-                target,
-                target_messages,
-                target_session,
-                function_invocation_kwargs=function_invocation_kwargs,
-                client_kwargs=client_kwargs,
-            )
-            self._update_pending_approval(
-                session,
-                participant,
-                target_session,
-                response,
-            )
-            self._persist_history(
-                session,
-                conversation_messages,
-                response.messages,
-            )
+            if _approval_responses(normalized):
+                response, conversation_messages = await self._handle_approval(
+                    normalized,
+                    session=session,
+                    function_invocation_kwargs=function_invocation_kwargs,
+                    client_kwargs=client_kwargs,
+                )
+            else:
+                (
+                    target,
+                    target_messages,
+                    target_session,
+                    conversation_messages,
+                    participant,
+                ) = await self._prepare_target(
+                    normalized,
+                    session=session,
+                )
+                response = await self._invoke_target_buffered(
+                    target,
+                    target_messages,
+                    target_session,
+                    function_invocation_kwargs=function_invocation_kwargs,
+                    client_kwargs=client_kwargs,
+                )
+                self._update_pending_approval(
+                    session,
+                    participant,
+                    target_session,
+                    response,
+                )
+            self._persist_history(session, conversation_messages, response.messages)
 
             async def emit_response():
                 for message in response.messages:
@@ -188,6 +270,16 @@ class SpecialistMeshAgent(BaseAgent):
         function_invocation_kwargs: Mapping[str, Any] | None,
         client_kwargs: Mapping[str, Any] | None,
     ) -> AgentResponse:
+        if _approval_responses(messages):
+            response, conversation_messages = await self._handle_approval(
+                messages,
+                session=session,
+                function_invocation_kwargs=function_invocation_kwargs,
+                client_kwargs=client_kwargs,
+            )
+            self._persist_history(session, conversation_messages, response.messages)
+            return response
+
         (
             target,
             target_messages,
@@ -210,6 +302,103 @@ class SpecialistMeshAgent(BaseAgent):
         )
         self._persist_history(session, conversation_messages, response.messages)
         return response
+
+    async def _handle_approval(
+        self,
+        messages: list[Message],
+        *,
+        session: AgentSession | None,
+        function_invocation_kwargs: Mapping[str, Any] | None,
+        client_kwargs: Mapping[str, Any] | None,
+    ) -> tuple[AgentResponse, list[Message]]:
+        await self.open()
+        if session is None:
+            raise ValueError("A specialist approval requires an active conversation session.")
+        pending = self._load_pending_approval(session)
+        if pending is None:
+            raise ValueError("The approval response does not match a pending operation.")
+        participant, _target_session = pending
+        responses = _approval_responses(messages)
+        if len(responses) != 1:
+            raise ValueError("Resolve one specialist operation at a time.")
+        approval_response = responses[0]
+        function_call = approval_response.function_call
+        if function_call is None:
+            raise ValueError("The approval response is missing its operation.")
+
+        conversation_messages = [*self._load_history(session), *messages]
+        session.state.pop(PENDING_APPROVAL_STATE_KEY, None)
+        if approval_response.approved is not True:
+            logger.info(
+                "Approved operation rejected participant=%s tool=%s",
+                participant,
+                function_call.name,
+            )
+            return (
+                AgentResponse(
+                    messages=[
+                        Message(
+                            "assistant",
+                            [
+                                (
+                                    f"La aprobación de {function_call.name!r} fue rechazada. "
+                                    "No se realizó ningún cambio."
+                                )
+                            ],
+                            author_name="specialist-mesh",
+                        )
+                    ]
+                ),
+                conversation_messages,
+            )
+
+        executor = self._approval_executors.get(participant)
+        if executor is None:
+            raise ValueError(
+                f"No approved operation executor is configured for {participant!r}."
+            )
+        logger.info(
+            "Executing approved operation participant=%s tool=%s",
+            participant,
+            function_call.name,
+        )
+        result = await executor.execute(function_call)
+        approval_result = json.dumps(
+            {
+                "participant": participant,
+                "tool": function_call.name,
+                "result": result,
+            },
+            ensure_ascii=False,
+            default=str,
+        )
+        control = Message(
+            role="system",
+            contents=[
+                (
+                    "APPROVED_OPERATION_RESULT="
+                    f"{approval_result}\n"
+                    "Required behavior: Explain the completed operation in the user's language. "
+                    "Use only the returned result, identify the affected business identifiers, "
+                    "and state that the human approval was applied. Do not repeat secrets."
+                )
+            ],
+            author_name="mesh_approval",
+        )
+        summary_messages = [
+            message
+            for message in conversation_messages[-self._max_context_messages :]
+            if message.text.strip()
+        ]
+        summary_messages.append(control)
+        response = await self._invoke_target_buffered(
+            self._orchestrator,
+            summary_messages,
+            None,
+            function_invocation_kwargs=function_invocation_kwargs,
+            client_kwargs=client_kwargs,
+        )
+        return response, conversation_messages
 
     @staticmethod
     async def _invoke_target_buffered(
@@ -250,26 +439,7 @@ class SpecialistMeshAgent(BaseAgent):
     ) -> tuple[Any, list[Message], AgentSession | None, list[Message], ParticipantName]:
         await self.open()
         conversation_messages = [*self._load_history(session), *messages]
-        approval_responses = [
-            content
-            for message in messages
-            for content in message.contents
-            if content.type == "function_approval_response"
-        ]
         pending_approval = self._load_pending_approval(session)
-        if approval_responses:
-            if pending_approval is None:
-                raise ValueError("The approval response does not match a pending operation.")
-            participant, target_session = pending_approval
-            if participant == "orchestrator":
-                raise ValueError("The orchestrator cannot resume a specialist approval.")
-            return (
-                self._specialists[participant],
-                messages,
-                target_session,
-                conversation_messages,
-                participant,
-            )
         if pending_approval is not None:
             raise ValueError(
                 "Approve or reject the pending operation before starting another request."
@@ -413,6 +583,7 @@ class SpecialistMeshAgent(BaseAgent):
         if approval_requests:
             if participant == "orchestrator" or target_session is None:
                 raise ValueError("The approval request is not bound to a specialist session.")
+            _store_pending_approval_requests(session, approval_requests)
             session.state[PENDING_APPROVAL_STATE_KEY] = {
                 "participant": participant,
                 "session": target_session.to_dict(),
@@ -483,7 +654,6 @@ def _publishable_response(
             finish_reason=response.finish_reason,
             usage_details=response.usage_details,
         )
-
     text = (text or response.text).strip()
     if not text:
         raise RuntimeError("The selected agent completed without user-facing text.")
@@ -501,6 +671,15 @@ def _publishable_response(
         finish_reason=response.finish_reason,
         usage_details=response.usage_details,
     )
+
+
+def _approval_responses(messages: list[Message]) -> list[Content]:
+    return [
+        content
+        for message in messages
+        for content in message.contents
+        if content.type == "function_approval_response"
+    ]
 
 
 def create_mesh_agent(
@@ -555,6 +734,26 @@ def create_mesh_agent(
         policy=RoutingPolicy.from_environment(),
         orchestrator=orchestrator,
         specialists=specialists,
+        approval_executors={
+            "billing_specialist": ApprovedToolboxExecutor(
+                token_credential,
+                project_endpoint=project_endpoint,
+                toolbox_name="billing-toolbox",
+                allowed_tools=BILLING_MUTATING_TOOLS,
+            ),
+            "iam_specialist": ApprovedToolboxExecutor(
+                token_credential,
+                project_endpoint=project_endpoint,
+                toolbox_name="iam-toolbox",
+                allowed_tools=IAM_MUTATING_TOOLS,
+            ),
+            "ticket_specialist": ApprovedToolboxExecutor(
+                token_credential,
+                project_endpoint=project_endpoint,
+                toolbox_name="ticket-toolbox",
+                allowed_tools=TICKET_MUTATING_TOOLS,
+            ),
+        },
         credential=token_credential if credential is None else None,
         max_context_messages=int(os.environ.get("ROUTING_MAX_CONTEXT_MESSAGES", "6")),
     )

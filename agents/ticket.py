@@ -6,6 +6,25 @@ from azure.core.credentials import TokenCredential
 
 from .common import create_toolbox_agent
 
+MUTATING_TOOLS = frozenset(
+    {
+        "create",
+        "update",
+        "write",
+        "delete",
+        "close",
+        "reopen",
+        "add_issue_comment",
+        "delete_issue_comment",
+        "assign_copilot",
+        "assign_issue",
+        "add_issue_label",
+        "remove_issue_label",
+        "lock_issue",
+        "unlock_issue",
+    }
+)
+
 
 def create_ticket_agent(credential: TokenCredential):
     owner = os.environ.get("GITHUB_OWNER", "dsanchor")
@@ -45,20 +64,5 @@ Rules
         name="ticket_specialist",
         description="Creates and manages support tickets in the configured GitHub repository.",
         instructions=instructions,
-        mutating_tools={
-            "create",
-            "update",
-            "write",
-            "delete",
-            "close",
-            "reopen",
-            "add_issue_comment",
-            "delete_issue_comment",
-            "assign_copilot",
-            "assign_issue",
-            "add_issue_label",
-            "remove_issue_label",
-            "lock_issue",
-            "unlock_issue",
-        },
+        mutating_tools=MUTATING_TOOLS,
     )

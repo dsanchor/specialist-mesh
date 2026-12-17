@@ -4,6 +4,18 @@ from azure.core.credentials import TokenCredential
 
 from .common import create_toolbox_agent
 
+MUTATING_TOOLS = frozenset(
+    {
+        "createUser",
+        "resetPassword",
+        "changePassword",
+        "disableUser",
+        "enableUser",
+        "assignRole",
+        "revokeRole",
+    }
+)
+
 INSTRUCTIONS = """
 Role
 - You are the IAM specialist for the synthetic Specialist Mesh demo.
@@ -38,13 +50,5 @@ def create_iam_agent(credential: TokenCredential):
         name="iam_specialist",
         description="Handles users, account lifecycle, roles, permissions, and password workflows.",
         instructions=INSTRUCTIONS,
-        mutating_tools={
-            "createUser",
-            "resetPassword",
-            "changePassword",
-            "disableUser",
-            "enableUser",
-            "assignRole",
-            "revokeRole",
-        },
+        mutating_tools=MUTATING_TOOLS,
     )

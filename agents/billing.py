@@ -4,6 +4,16 @@ from azure.core.credentials import TokenCredential
 
 from .common import create_toolbox_agent
 
+MUTATING_TOOLS = frozenset(
+    {
+        "createInvoice",
+        "cancelInvoice",
+        "updateBillingAddress",
+        "applyPayment",
+        "updatePaymentMethod",
+    }
+)
+
 INSTRUCTIONS = """
 Role
 - You are the Billing specialist for the synthetic Specialist Mesh demo.
@@ -40,11 +50,5 @@ def create_billing_agent(credential: TokenCredential):
         name="billing_specialist",
         description="Handles invoices, payments, balances, statements, and billing history.",
         instructions=INSTRUCTIONS,
-        mutating_tools={
-            "createInvoice",
-            "cancelInvoice",
-            "updateBillingAddress",
-            "applyPayment",
-            "updatePaymentMethod",
-        },
+        mutating_tools=MUTATING_TOOLS,
     )

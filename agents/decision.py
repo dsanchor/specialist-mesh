@@ -117,6 +117,9 @@ class DecisionRouter:
             raise RuntimeError("AZURE_DECISION_DEPLOYMENT_NAME is required.")
 
         timeout = float(os.environ.get("AZURE_DECISION_TIMEOUT_SECONDS", "30"))
+        retry_timeout = float(
+            os.environ.get("AZURE_DECISION_RETRY_TIMEOUT_SECONDS", "90")
+        )
         token_credential = credential or DefaultAzureCredential()
         client = AsyncTypeSafeClient(
             api_key="unused",
@@ -128,7 +131,7 @@ class DecisionRouter:
                 backoff_max=10.0,
                 backoff_jitter=0.2,
                 respect_retry_after=True,
-                timeout=timeout,
+                timeout=retry_timeout,
             ),
             transport=EntraAsyncTransport(token_credential),
             timeout=timeout,

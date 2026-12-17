@@ -5,6 +5,7 @@ from agent_framework import (
     Message,
     ResponseStream,
 )
+from agent_framework._tools import _load_pending_approval_requests
 from agent_framework.foundry import ResponsesHostServer
 from azure.ai.agentserver.core import (
     FoundryAgentRequestContext,
@@ -260,7 +261,7 @@ async def test_mesh_keeps_local_calls_free_of_platform_identity_headers():
     await mesh.close()
 
 
-async def test_mesh_resumes_specialist_approval_in_bound_child_session():
+async def test_mesh_executes_only_the_approved_specialist_operation():
     function_call = Content.from_function_call(
         "provider-call-id",
         "billing___cancelInvoice",
@@ -281,14 +282,11 @@ async def test_mesh_resumes_specialist_approval_in_bound_child_session():
             self.messages.extend(messages or [])
             self.run_kwargs.append(dict(kwargs))
             self.child_sessions.append(kwargs["session"])
-            approval_turn = len(self.child_sessions) == 1
             final = AgentResponse(
                 messages=[
                     Message(
                         "assistant",
-                        [approval_request]
-                        if approval_turn
-                        else ["Invoice inv_001 was not canceled."],
+                        [approval_request],
                         author_name=self.name,
                     )
                 ]
@@ -303,24 +301,36 @@ async def test_mesh_resumes_specialist_approval_in_bound_child_session():
 
             return ResponseStream(updates(), finalizer=lambda _: final)
 
+    class FakeApprovalExecutor:
+        def __init__(self) -> None:
+            self.calls = []
+
+        async def execute(self, call):
+            self.calls.append(call)
+            return {"invoice_id": "inv_001", "status": "canceled"}
+
     router = FakeRouter(routing_decision())
     billing = ApprovalAgent()
+    orchestrator = FakeAgent("orchestrator")
+    executor = FakeApprovalExecutor()
     mesh = SpecialistMeshAgent(
         router=router,
         policy=RoutingPolicy(allow_mutating_operations=True),
-        orchestrator=FakeAgent("orchestrator"),
+        orchestrator=orchestrator,
         specialists={
             "billing_specialist": billing,
             "iam_specialist": FakeAgent("iam_specialist"),
             "ticket_specialist": FakeAgent("ticket_specialist"),
             "knowledge_specialist": FakeAgent("knowledge_specialist"),
         },
+        approval_executors={"billing_specialist": executor},
     )
     session = mesh.create_session()
 
     pending = await mesh.run("Cancel invoice inv_001.", session=session)
 
     assert pending.user_input_requests == [approval_request]
+    assert list(_load_pending_approval_requests(session)) == ["approval-id"]
     assert billing.child_sessions[0] is not None
     assert router.calls == 1
 
@@ -329,9 +339,16 @@ async def test_mesh_resumes_specialist_approval_in_bound_child_session():
         session=session,
     )
 
-    assert approved.text == "Invoice inv_001 was not canceled."
+    assert approved.text == "orchestrator handled the request"
     assert router.calls == 1
-    assert billing.child_sessions[1].session_id == billing.child_sessions[0].session_id
+    assert len(billing.run_kwargs) == 1
+    assert executor.calls == [function_call]
+    assert "APPROVED_OPERATION_RESULT" in orchestrator.messages[-1].text
+    assert all(
+        content.type != "function_approval_response"
+        for message in orchestrator.messages
+        for content in message.contents
+    )
     assert "specialist_mesh.pending_approval" not in session.state
     await mesh.close()
 
