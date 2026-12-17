@@ -38,7 +38,17 @@ export function loadChatStore(): ChatStore {
     ) {
       return createChatStore()
     }
-    const conversations = parsed.conversations.slice(0, MAX_CONVERSATIONS) as Conversation[]
+    const conversations = (parsed.conversations.slice(0, MAX_CONVERSATIONS) as Conversation[])
+      .map((conversation) => ({
+        ...conversation,
+        messages: conversation.messages.map((message) => ({
+          ...message,
+          content:
+            message.role === 'assistant'
+              ? deduplicateStoredContent(message.content)
+              : message.content,
+        })),
+      }))
     const activeConversationId = conversations.some(
       ({ id }) => id === parsed.activeConversationId,
     )
@@ -52,6 +62,16 @@ export function loadChatStore(): ChatStore {
   } catch {
     return createChatStore()
   }
+}
+
+export function deduplicateStoredContent(content: string) {
+  if (content.length < 64 || content.length % 2 !== 0) {
+    return content
+  }
+  const midpoint = content.length / 2
+  return content.slice(0, midpoint) === content.slice(midpoint)
+    ? content.slice(0, midpoint)
+    : content
 }
 
 export function saveChatStore(store: ChatStore) {
