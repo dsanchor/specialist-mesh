@@ -141,13 +141,13 @@ class SpecialistMeshAgent(BaseAgent):
                 normalized,
                 session=session,
             )
-            response = await target.run(
-                messages=target_messages,
-                session=target_session,
+            response = await self._invoke_target_buffered(
+                target,
+                target_messages,
+                target_session,
                 function_invocation_kwargs=function_invocation_kwargs,
                 client_kwargs=client_kwargs,
             )
-            response = _publishable_response(response, target.name)
             self._persist_history(
                 session,
                 conversation_messages,
@@ -183,15 +183,45 @@ class SpecialistMeshAgent(BaseAgent):
             messages,
             session=session,
         )
-        response = await target.run(
-            messages=target_messages,
-            session=target_session,
+        response = await self._invoke_target_buffered(
+            target,
+            target_messages,
+            target_session,
             function_invocation_kwargs=function_invocation_kwargs,
             client_kwargs=client_kwargs,
         )
-        response = _publishable_response(response, target.name)
         self._persist_history(session, conversation_messages, response.messages)
         return response
+
+    @staticmethod
+    async def _invoke_target_buffered(
+        target: Any,
+        messages: list[Message],
+        session: AgentSession | None,
+        *,
+        function_invocation_kwargs: Mapping[str, Any] | None,
+        client_kwargs: Mapping[str, Any] | None,
+    ) -> AgentResponse:
+        stream = target.run(
+            messages=messages,
+            stream=True,
+            session=session,
+            function_invocation_kwargs=function_invocation_kwargs,
+            client_kwargs=client_kwargs,
+        )
+        streamed_text = []
+        async for update in stream:
+            if update.text:
+                streamed_text.append(update.text)
+        response = await stream.get_final_response()
+        final_text = response.text.strip()
+        if not final_text and streamed_text:
+            final_text = max(streamed_text, key=len)
+        return _publishable_response(
+            response,
+            target.name,
+            text=final_text,
+        )
 
     async def _prepare_target(
         self,
@@ -319,8 +349,13 @@ def _orchestrator_control_message(decision: RoutingDecision) -> Message:
     )
 
 
-def _publishable_response(response: AgentResponse, author_name: str | None) -> AgentResponse:
-    text = response.text.strip()
+def _publishable_response(
+    response: AgentResponse,
+    author_name: str | None,
+    *,
+    text: str | None = None,
+) -> AgentResponse:
+    text = (text or response.text).strip()
     if not text:
         raise RuntimeError("The selected agent completed without user-facing text.")
     return AgentResponse(

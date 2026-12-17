@@ -218,22 +218,27 @@ async def test_mesh_strips_non_text_child_content_before_publishing():
     class NoisyAgent(FakeAgent):
         def run(self, messages=None, **kwargs):
             self.messages.extend(messages or [])
+            final = AgentResponse(
+                messages=[
+                    Message(
+                        "assistant",
+                        [
+                            {"type": "text_reasoning", "text": ""},
+                            "Useful final text",
+                        ],
+                        author_name=self.name,
+                    )
+                ]
+            )
 
-            async def respond():
-                return AgentResponse(
-                    messages=[
-                        Message(
-                            "assistant",
-                            [
-                                {"type": "text_reasoning", "text": ""},
-                                "Useful final text",
-                            ],
-                            author_name=self.name,
-                        )
-                    ]
+            async def updates():
+                yield AgentResponseUpdate(
+                    role="assistant",
+                    contents=final.messages[0].contents,
+                    author_name=self.name,
                 )
 
-            return respond()
+            return ResponseStream(updates(), finalizer=lambda _updates: final)
 
     knowledge = NoisyAgent("knowledge_specialist")
     mesh = SpecialistMeshAgent(
