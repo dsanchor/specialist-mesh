@@ -110,6 +110,7 @@ def test_specialist_does_not_inherit_host_agent_version(monkeypatch):
     )
 
     assert captured["agent_version"] == ""
+    assert captured["allow_preview"] is True
 
 
 def test_specialist_can_pin_an_explicit_version(monkeypatch):

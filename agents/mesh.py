@@ -387,6 +387,7 @@ def _create_foundry_specialist(
         agent_name=name,
         agent_version=version,
         credential=credential,
+        allow_preview=True,
         name=name,
     )
 
