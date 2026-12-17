@@ -10,6 +10,7 @@ from uuid import uuid4
 from agent_framework import (
     Agent,
     AgentResponse,
+    AgentResponseUpdate,
     AgentRunInputs,
     AgentSession,
     BaseAgent,
@@ -140,29 +141,31 @@ class SpecialistMeshAgent(BaseAgent):
                 normalized,
                 session=session,
             )
-            inner = target.run(
+            response = await target.run(
                 messages=target_messages,
-                stream=True,
                 session=target_session,
                 function_invocation_kwargs=function_invocation_kwargs,
                 client_kwargs=client_kwargs,
             )
-            holder: dict[str, AgentResponse] = {}
+            self._persist_history(
+                session,
+                conversation_messages,
+                response.messages,
+            )
 
-            async def stream_with_history():
-                async for update in inner:
-                    yield update
-                final = await inner.get_final_response()
-                holder["final"] = final
-                self._persist_history(
-                    session,
-                    conversation_messages,
-                    final.messages,
-                )
+            async def emit_response():
+                for message in response.messages:
+                    yield AgentResponseUpdate(
+                        contents=message.contents,
+                        role=message.role,
+                        author_name=message.author_name,
+                        agent_id=response.agent_id,
+                        response_id=response.response_id,
+                    )
 
             return ResponseStream(
-                stream_with_history(),
-                finalizer=lambda _updates: holder["final"],
+                emit_response(),
+                finalizer=lambda _updates: response,
             )
 
         return ResponseStream.from_awaitable(get_stream())
