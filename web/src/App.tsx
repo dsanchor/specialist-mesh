@@ -2,11 +2,8 @@ import {
   ArrowUp,
   Bot,
   Check,
-  ChevronDown,
-  CircleHelp,
   Copy,
   FileSearch,
-  Landmark,
   Menu,
   MessageCircleMore,
   Plus,
@@ -430,13 +427,6 @@ function App() {
         </div>
 
         <div className="sidebar-footer">
-          <div className="privacy-mark">
-            <ShieldCheck size={17} />
-            <div>
-              <strong>Demo pública</strong>
-              <span>Historial guardado en este navegador</span>
-            </div>
-          </div>
           <button
             className="text-button"
             onClick={() => {
@@ -474,7 +464,7 @@ function App() {
           <div className="topbar-actions">
             <span className={`status-chip ${config.mode === 'mock' ? 'demo' : ''}`}>
               <span className="status-dot" />
-              {config.mode === 'mock' ? 'Modo demo local' : 'Orquestador online'}
+              {config.mode === 'mock' ? 'Local' : 'Conectado'}
             </span>
           </div>
         </header>
@@ -535,16 +525,12 @@ function App() {
                   )}
                 </div>
               </div>
-              <p className="composer-note">
-                El contenido puede contener errores. No lo uses para aprobar clientes, crédito o KYC.
-              </p>
             </div>
           </section>
 
           <aside className="agent-rail">
             <div className="rail-header">
-            <span>Servicio activo</span>
-              <ChevronDown size={15} />
+              <span>Servicio activo</span>
             </div>
             <div className="agent-card">
               <div className="agent-avatar">
@@ -574,24 +560,6 @@ function App() {
               </div>
             </div>
 
-            <div className="rail-callout">
-              <span className="callout-kicker">Cómo funciona</span>
-              <strong>La solicitud llega al área adecuada</strong>
-              <p>
-                El router selecciona un especialista. Esta conversación conserva el
-                identificador de respuesta anterior para continuar el contexto.
-              </p>
-            </div>
-
-            <a
-              className="help-link"
-              href="https://github.com/dsanchor/specialist-mesh"
-              target="_blank"
-              rel="noreferrer"
-            >
-              <CircleHelp size={16} />
-              Ver documentación del proyecto
-            </a>
           </aside>
         </div>
       </main>
@@ -602,12 +570,7 @@ function App() {
 function Welcome({ onPrompt }: { onPrompt: (prompt: string) => Promise<void> }) {
   return (
     <div className="welcome">
-      <div className="welcome-kicker">Especialistas del servicio</div>
       <h1>¿En qué necesitas ayuda?</h1>
-      <p className="welcome-copy">
-        Consulta documentación o una operación disponible. La solicitud se enviará al
-        área correspondiente.
-      </p>
 
       <div className="prompt-grid">
         {prompts.map(({ title, text, tone, icon: Icon }) => (
@@ -627,21 +590,6 @@ function Welcome({ onPrompt }: { onPrompt: (prompt: string) => Promise<void> }) 
             </span>
           </button>
         ))}
-      </div>
-
-      <div className="trust-strip">
-        <span>
-          <Landmark size={17} />
-          Datos de demostración
-        </span>
-        <span>
-          <ShieldCheck size={17} />
-          No se aprueban operaciones
-        </span>
-        <span>
-          <FileSearch size={17} />
-          Citas disponibles en Knowledge
-        </span>
       </div>
     </div>
   )
