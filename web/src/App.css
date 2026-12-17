@@ -410,16 +410,19 @@ button {
 }
 
 .prompt-coral {
-  background: var(--coral);
-  color: #fff;
+  border: 1px solid #efd0c6;
+  background: #f9e7e1;
+  color: #76260f;
 }
 
 .prompt-forest {
-  background: var(--forest);
-  color: #fff;
+  border: 1px solid #ccdfd1;
+  background: #e2eee5;
+  color: #194426;
 }
 
 .prompt-cream {
+  border: 1px solid #eadfca;
   background: var(--cream);
   color: var(--ink);
 }
@@ -430,12 +433,14 @@ button {
   height: 36px;
   align-items: center;
   justify-content: center;
+  flex: 0 0 36px;
   border-radius: 10px;
-  background: rgb(255 255 255 / 18%);
+  background: rgb(24 29 38 / 7%);
+  line-height: 0;
 }
 
 .prompt-cream .prompt-icon {
-  background: rgb(24 29 38 / 8%);
+  background: rgb(24 29 38 / 7%);
 }
 
 .prompt-card > strong {
@@ -945,15 +950,17 @@ button {
   gap: 10px;
 }
 
-.capability-icon {
+.capability-item > .capability-icon {
   display: inline-flex;
   width: 31px;
   height: 31px;
   flex: 0 0 auto;
   align-items: center;
   justify-content: center;
+  margin-top: 0;
   border-radius: 9px;
   color: var(--ink);
+  line-height: 0;
 }
 
 .capability-icon.coral {
