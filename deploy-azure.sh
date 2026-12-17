@@ -501,7 +501,7 @@ if [[ "$SKIP_WEB" == false ]]; then
       "PORT=8080" \
       "CHAT_RATE_LIMIT_PER_MINUTE=${CHAT_RATE_LIMIT_PER_MINUTE:-30}" \
     --min-replicas 1 \
-    --max-replicas 3 \
+    --max-replicas 1 \
     --output none
 
   WEB_PRINCIPAL_ID="$(az containerapp show \

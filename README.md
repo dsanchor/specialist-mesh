@@ -614,6 +614,7 @@ Container App URL substituted by `azd`.
 - `ENABLE_SENSITIVE_DATA=false` is the deployment default.
 - The IAM API never returns a password, hash, or temporary password.
 - The tool APIs use one replica so the in-memory demo state remains deterministic.
+- All Container Apps use `minReplicas=1` and `maxReplicas=1`.
 - Production workloads should use persistent storage, managed identity, private networking, RBAC,
   idempotency keys, audit storage, and approval workflows for mutations.
 
