@@ -553,6 +553,8 @@ if [[ "$SKIP_WEB" == false ]]; then
       "MOCK_AGENT=false" \
       "PORT=8080" \
       "CHAT_RATE_LIMIT_PER_MINUTE=${CHAT_RATE_LIMIT_PER_MINUTE:-30}" \
+      "WARMUP_WAIT_TIMEOUT_MS=${WARMUP_WAIT_TIMEOUT_MS:-15000}" \
+      "WARMUP_RATE_LIMIT_PER_MINUTE=${WARMUP_RATE_LIMIT_PER_MINUTE:-20}" \
     --min-replicas 1 \
     --max-replicas 1 \
     --output none

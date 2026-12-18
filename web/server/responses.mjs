@@ -53,18 +53,27 @@ export function extractResponseMetadata(event) {
   }
   const type = event.data.type || event.type
   if (type === 'response.created' || type === 'response.in_progress') {
-    return {
-      responseId: event.data.response?.id ?? event.data.id,
+    const response = event.data.response ?? event.data
+    const metadata = {
+      responseId: response.id,
     }
+    if (typeof response.agent_session_id === 'string') {
+      metadata.agentSessionId = response.agent_session_id
+    }
+    return metadata
   }
   if (type === 'response.completed') {
     const response = event.data.response ?? event.data
-    return {
+    const metadata = {
       responseId: response.id,
       outputText:
         typeof response.output_text === 'string' ? response.output_text : undefined,
       usage: response.usage,
     }
+    if (typeof response.agent_session_id === 'string') {
+      metadata.agentSessionId = response.agent_session_id
+    }
+    return metadata
   }
   return {}
 }

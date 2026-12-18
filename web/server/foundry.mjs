@@ -29,6 +29,7 @@ export class FoundryClient {
     input,
     approvalResponse,
     previousResponseId,
+    agentSessionId,
     safetyIdentifier,
     signal,
     onDelta,
@@ -53,8 +54,10 @@ export class FoundryClient {
           }]
         : input,
       stream: true,
+      store: true,
       safety_identifier: safetyIdentifier,
       ...(previousResponseId ? { previous_response_id: previousResponseId } : {}),
+      ...(agentSessionId ? { agent_session_id: agentSessionId } : {}),
     }
     const response = await this.fetchImpl(this.endpoint, {
       method: 'POST',
@@ -84,6 +87,10 @@ export class FoundryClient {
       onDelta(extractCompletedText(payload))
       onMetadata({
         responseId: payload.id,
+        agentSessionId:
+          typeof payload.agent_session_id === 'string'
+            ? payload.agent_session_id
+            : undefined,
         usage: payload.usage,
         completed: true,
       })
@@ -153,6 +160,29 @@ export class FoundryClient {
     }
 
     onMetadata({ ...metadata, completed: true })
+  }
+
+  async warmup({ input, safetyIdentifier, signal }) {
+    let metadata = {}
+    await this.stream({
+      input,
+      safetyIdentifier,
+      signal,
+      onDelta: () => {},
+      onMetadata: (next) => {
+        metadata = { ...metadata, ...next }
+      },
+    })
+    if (
+      typeof metadata.responseId !== 'string' ||
+      typeof metadata.agentSessionId !== 'string'
+    ) {
+      throw new Error('Foundry warmup did not return a hosted session.')
+    }
+    return {
+      responseId: metadata.responseId,
+      agentSessionId: metadata.agentSessionId,
+    }
   }
 }
 

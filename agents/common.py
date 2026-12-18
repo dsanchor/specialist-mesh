@@ -7,6 +7,7 @@ from typing import Any, Literal
 
 from agent_framework import (
     Agent,
+    BaseAgent,
     Content,
     FunctionInvocationContext,
     FunctionMiddleware,
@@ -14,6 +15,8 @@ from agent_framework import (
 )
 from agent_framework.foundry import FoundryChatClient, FoundryToolbox
 from azure.core.credentials import TokenCredential
+
+from .warmup import WarmupAwareAgent
 
 ApprovalMode = Literal["always_require", "never_require"]
 logger = logging.getLogger(__name__)
@@ -95,7 +98,7 @@ def create_toolbox_agent(
     instructions: str,
     approval_mode: ApprovalMode | None = None,
     mutating_tools: Collection[str] = (),
-) -> Agent:
+) -> BaseAgent:
     project_endpoint = _required_environment("FOUNDRY_PROJECT_ENDPOINT")
     model = _required_environment("AZURE_AI_MODEL_DEPLOYMENT_NAME")
     toolbox_name = _required_environment("TOOLBOX_NAME")
@@ -121,14 +124,16 @@ def create_toolbox_agent(
         approval_mode=approval_mode or "never_require",
         load_prompts=False,
     )
-    return Agent(
-        client=client,
-        name=name,
-        description=description,
-        instructions=instructions,
-        tools=toolbox,
-        middleware=middleware or None,
-        default_options={"store": False},
+    return WarmupAwareAgent(
+        Agent(
+            client=client,
+            name=name,
+            description=description,
+            instructions=instructions,
+            tools=toolbox,
+            middleware=middleware or None,
+            default_options={"store": False},
+        )
     )
 
 

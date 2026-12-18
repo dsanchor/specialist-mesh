@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import re
+import time
 from collections.abc import Callable, Collection, Mapping
 from typing import Any
 from uuid import uuid4
@@ -51,10 +52,15 @@ from .iam import (
 from .models import ParticipantName, RoutingDecision
 from .request_context import platform_client_kwargs
 from .ticket import MUTATING_TOOLS as TICKET_MUTATING_TOOLS
+from .warmup import WARMUP_REQUEST, WARMUP_RESPONSE, is_warmup_request
 
 logger = logging.getLogger(__name__)
 HISTORY_STATE_KEY = "specialist_mesh.conversation"
 PENDING_APPROVAL_STATE_KEY = "specialist_mesh.pending_approval"
+SPECIALIST_HOSTED_SESSIONS_STATE_KEY = "specialist_mesh.specialist_hosted_sessions"
+FOUNDRY_HOSTED_SESSION_ID_STATE_KEY = "foundry_hosted_agent_session_id"
+WARMUP_TIMEOUT_SECONDS = 30.0
+WARMUP_SESSION_TTL_SECONDS = 20 * 60
 
 MUTATION_PATTERN = re.compile(
     r"\b(?:"
@@ -259,6 +265,12 @@ class SpecialistMeshAgent(BaseAgent):
             raise ValueError("The mesh requires a message to route.")
 
         if not stream:
+            if is_warmup_request(normalized):
+                return self._run_warmup(
+                    session=session,
+                    function_invocation_kwargs=function_invocation_kwargs,
+                    client_kwargs=client_kwargs,
+                )
             return self._run_non_streaming(
                 normalized,
                 session=session,
@@ -267,6 +279,14 @@ class SpecialistMeshAgent(BaseAgent):
             )
 
         async def get_stream() -> ResponseStream:
+            if is_warmup_request(normalized):
+                response = await self._run_warmup(
+                    session=session,
+                    function_invocation_kwargs=function_invocation_kwargs,
+                    client_kwargs=client_kwargs,
+                )
+                return self._response_stream(response)
+
             if _approval_responses(normalized):
                 response, conversation_messages = await self._handle_approval(
                     normalized,
@@ -312,6 +332,11 @@ class SpecialistMeshAgent(BaseAgent):
                 return self._response_stream(response)
 
             def persist_final_response(response: AgentResponse) -> None:
+                self._persist_specialist_hosted_session(
+                    session,
+                    participant,
+                    target_session,
+                )
                 self._update_pending_approval(
                     session,
                     participant,
@@ -376,6 +401,11 @@ class SpecialistMeshAgent(BaseAgent):
             function_invocation_kwargs=function_invocation_kwargs,
             client_kwargs=client_kwargs,
         )
+        self._persist_specialist_hosted_session(
+            session,
+            participant,
+            target_session,
+        )
         self._update_pending_approval(
             session,
             participant,
@@ -384,6 +414,91 @@ class SpecialistMeshAgent(BaseAgent):
         )
         self._persist_history(session, conversation_messages, response.messages)
         return response
+
+    async def _run_warmup(
+        self,
+        *,
+        session: AgentSession | None,
+        function_invocation_kwargs: Mapping[str, Any] | None,
+        client_kwargs: Mapping[str, Any] | None,
+    ) -> AgentResponse:
+        if session is None:
+            raise ValueError("A hosted-agent warmup requires an active conversation session.")
+        await self.open()
+
+        async def warm_participant(
+            participant: ParticipantName,
+            specialist: Any,
+        ) -> tuple[ParticipantName, str]:
+            target_session = self._load_specialist_hosted_session(session, participant)
+            existing_id = target_session.state.get(FOUNDRY_HOSTED_SESSION_ID_STATE_KEY)
+            if isinstance(existing_id, str) and existing_id:
+                return participant, existing_id
+
+            stream = specialist.run(
+                messages=WARMUP_REQUEST,
+                stream=True,
+                session=target_session,
+                function_invocation_kwargs=function_invocation_kwargs,
+                client_kwargs=platform_client_kwargs(client_kwargs),
+            )
+            async for _update in stream:
+                pass
+            await stream.get_final_response()
+            hosted_id = target_session.state.get(
+                FOUNDRY_HOSTED_SESSION_ID_STATE_KEY
+            )
+            if not isinstance(hosted_id, str) or not hosted_id:
+                raise RuntimeError(
+                    f"{participant!r} did not return a hosted-agent session ID."
+                )
+            return participant, hosted_id
+
+        timeout = float(
+            os.environ.get(
+                "AGENT_WARMUP_TIMEOUT_SECONDS",
+                str(WARMUP_TIMEOUT_SECONDS),
+            )
+        )
+        tasks = [
+            asyncio.wait_for(
+                warm_participant(participant, specialist),
+                timeout=timeout,
+            )
+            for participant, specialist in self._specialists.items()
+        ]
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+        failed: list[str] = []
+        for participant, result in zip(self._specialists, results, strict=True):
+            if isinstance(result, BaseException):
+                failed.append(participant)
+                logger.warning(
+                    "Hosted agent warmup failed participant=%s error=%s",
+                    participant,
+                    result,
+                )
+                continue
+            warmed_participant, hosted_id = result
+            self._persist_specialist_hosted_session_id(
+                session,
+                warmed_participant,
+                hosted_id,
+            )
+
+        logger.info(
+            "Hosted agent warmup completed ready=%d failed=%d",
+            len(self._specialists) - len(failed),
+            len(failed),
+        )
+        return AgentResponse(
+            messages=[
+                Message(
+                    role="assistant",
+                    contents=[WARMUP_RESPONSE],
+                    author_name="specialist-mesh",
+                )
+            ]
+        )
 
     @staticmethod
     def _invoke_target_streaming(
@@ -732,7 +847,10 @@ class SpecialistMeshAgent(BaseAgent):
                 decision.participant,
                 read_fast_path,
             )
-        target_session = AgentSession()
+        target_session = self._load_specialist_hosted_session(
+            session,
+            decision.participant,
+        )
         envelope = build_handoff_envelope(
             conversation_messages,
             decision,
@@ -899,6 +1017,81 @@ class SpecialistMeshAgent(BaseAgent):
                 )
 
         return None
+
+    @staticmethod
+    def _load_specialist_hosted_session(
+        session: AgentSession | None,
+        participant: ParticipantName,
+    ) -> AgentSession:
+        target_session = AgentSession()
+        if session is None:
+            return target_session
+        stored = session.state.get(SPECIALIST_HOSTED_SESSIONS_STATE_KEY, {})
+        if not isinstance(stored, dict):
+            raise ValueError("Stored Specialist Mesh hosted sessions are invalid.")
+        record = stored.get(participant)
+        if record is None:
+            return target_session
+        if not isinstance(record, dict):
+            raise ValueError("Stored Specialist Mesh hosted session is invalid.")
+        hosted_id = record.get("agent_session_id")
+        warmed_at = record.get("warmed_at")
+        if (
+            not isinstance(hosted_id, str)
+            or not hosted_id
+            or not isinstance(warmed_at, int | float)
+        ):
+            raise ValueError("Stored Specialist Mesh hosted session is invalid.")
+        ttl = float(
+            os.environ.get(
+                "AGENT_WARMUP_SESSION_TTL_SECONDS",
+                str(WARMUP_SESSION_TTL_SECONDS),
+            )
+        )
+        if time.time() - warmed_at > ttl:
+            return target_session
+        target_session.state[FOUNDRY_HOSTED_SESSION_ID_STATE_KEY] = hosted_id
+        return target_session
+
+    @classmethod
+    def _persist_specialist_hosted_session(
+        cls,
+        session: AgentSession | None,
+        participant: ParticipantName,
+        target_session: AgentSession | None,
+    ) -> None:
+        if (
+            session is None
+            or target_session is None
+            or participant == "orchestrator"
+        ):
+            return
+        hosted_id = target_session.state.get(
+            FOUNDRY_HOSTED_SESSION_ID_STATE_KEY
+        )
+        if isinstance(hosted_id, str) and hosted_id:
+            cls._persist_specialist_hosted_session_id(
+                session,
+                participant,
+                hosted_id,
+            )
+
+    @staticmethod
+    def _persist_specialist_hosted_session_id(
+        session: AgentSession,
+        participant: ParticipantName,
+        hosted_id: str,
+    ) -> None:
+        stored = session.state.get(SPECIALIST_HOSTED_SESSIONS_STATE_KEY, {})
+        if not isinstance(stored, dict):
+            raise ValueError("Stored Specialist Mesh hosted sessions are invalid.")
+        session.state[SPECIALIST_HOSTED_SESSIONS_STATE_KEY] = {
+            **stored,
+            participant: {
+                "agent_session_id": hosted_id,
+                "warmed_at": time.time(),
+            },
+        }
 
     @staticmethod
     def _load_history(session: AgentSession | None) -> list[Message]:

@@ -9,6 +9,9 @@ import { z } from 'zod'
 
 import { readConfig, resolveAgentEndpoint } from './config.mjs'
 import { FoundryClient, FoundryRequestError, streamMockResponse } from './foundry.mjs'
+import { SessionWarmupRegistry } from './warmup.mjs'
+
+const INTERNAL_WARMUP_REQUEST = '__SPECIALIST_MESH_HOSTED_AGENT_WARMUP_V1__'
 
 const chatRequestSchema = z.object({
   message: z.string().trim().min(1).max(12_000).optional(),
@@ -22,7 +25,14 @@ const chatRequestSchema = z.object({
 }).refine(
   ({ message, approval }) => Number(Boolean(message)) + Number(Boolean(approval)) === 1,
   { message: 'Supply exactly one message or approval decision.' },
+).refine(
+  ({ message }) => message?.trim() !== INTERNAL_WARMUP_REQUEST,
+  { message: 'Reserved internal messages cannot be sent through chat.' },
 )
+const warmupRequestSchema = z.object({
+  conversationId: z.string().uuid(),
+  clientId: z.string().min(8).max(128),
+})
 
 function writeSse(response, event, data) {
   response.write(`event: ${event}\n`)
@@ -70,6 +80,15 @@ export function createApp({
       error: 'Too many chat requests. Please wait a moment and try again.',
     },
   })
+  const warmupLimiter = rateLimit({
+    windowMs: 60_000,
+    limit: Number.parseInt(process.env.WARMUP_RATE_LIMIT_PER_MINUTE || '20', 10),
+    standardHeaders: 'draft-8',
+    legacyHeaders: false,
+    message: {
+      error: 'Too many warmup requests. Please try again shortly.',
+    },
+  })
 
   let configuredFoundryClient = foundryClient
   if (!config.mockAgent && !configuredFoundryClient) {
@@ -79,6 +98,37 @@ export function createApp({
       requestTimeoutMs: config.requestTimeoutMs,
     })
   }
+  const warmups = new SessionWarmupRegistry()
+  const warmupWaitTimeoutMs = Number.parseInt(
+    process.env.WARMUP_WAIT_TIMEOUT_MS || '15000',
+    10,
+  )
+
+  const safetyIdentifierFor = (clientId) => crypto
+    .createHash('sha256')
+    .update(clientId)
+    .digest('hex')
+    .slice(0, 32)
+  const warmupKeyFor = (clientId, conversationId) =>
+    `${safetyIdentifierFor(clientId)}:${conversationId}`
+  const startWarmup = (clientId, conversationId) => warmups.start(
+    warmupKeyFor(clientId, conversationId),
+    async () => {
+      if (config.mockAgent) {
+        return {
+          responseId: `mock_warmup_${crypto.randomUUID()}`,
+          agentSessionId: `mock_session_${crypto.randomUUID()}`,
+        }
+      }
+      if (!configuredFoundryClient?.warmup) {
+        throw new Error('The configured Foundry client does not support warmup.')
+      }
+      return configuredFoundryClient.warmup({
+        input: INTERNAL_WARMUP_REQUEST,
+        safetyIdentifier: safetyIdentifierFor(clientId),
+      })
+    },
+  )
 
   app.get('/healthz', (_request, response) => {
     response.json({
@@ -96,6 +146,28 @@ export function createApp({
     })
   })
 
+  app.post('/api/warmup', warmupLimiter, async (request, response) => {
+    const parsed = warmupRequestSchema.safeParse(request.body)
+    if (!parsed.success) {
+      response.status(400).json({
+        error: 'The warmup request is invalid.',
+        details: parsed.error.issues.map((issue) => issue.message),
+      })
+      return
+    }
+
+    try {
+      await startWarmup(parsed.data.clientId, parsed.data.conversationId)
+      response.json({ status: 'ready' })
+    } catch (error) {
+      console.error('Agent warmup failed', { error: error.message })
+      response.status(503).json({
+        status: 'unavailable',
+        error: 'The agent warmup could not complete.',
+      })
+    }
+  })
+
   app.post('/api/chat', chatLimiter, async (request, response) => {
     const parsed = chatRequestSchema.safeParse(request.body)
     if (!parsed.success) {
@@ -106,6 +178,14 @@ export function createApp({
       return
     }
 
+    const warmupKey = warmupKeyFor(
+      parsed.data.clientId,
+      parsed.data.conversationId,
+    )
+    const warmupContext =
+      !parsed.data.previousResponseId && !parsed.data.approval
+        ? await warmups.resolve(warmupKey, warmupWaitTimeoutMs)
+        : undefined
     const abortController = new AbortController()
     request.on('close', () => {
       if (!request.complete) {
@@ -126,7 +206,18 @@ export function createApp({
       }
     }
     const emitMetadata = (metadata) => {
-      writeSse(response, 'metadata', metadata)
+      if (
+        warmupContext &&
+        metadata.responseId &&
+        metadata.responseId !== warmupContext.responseId
+      ) {
+        warmups.consume(warmupKey)
+      }
+      const {
+        agentSessionId: _internalAgentSessionId,
+        ...publicMetadata
+      } = metadata
+      writeSse(response, 'metadata', publicMetadata)
     }
     const emitApproval = (approval) => {
       writeSse(response, 'approval', approval)
@@ -141,11 +232,7 @@ export function createApp({
           onMetadata: emitMetadata,
         })
       } else {
-        const safetyIdentifier = crypto
-          .createHash('sha256')
-          .update(parsed.data.clientId)
-          .digest('hex')
-          .slice(0, 32)
+        const safetyIdentifier = safetyIdentifierFor(parsed.data.clientId)
         if (parsed.data.approval) {
           console.info('Human approval decision received', {
             approvalRequestId: parsed.data.approval.requestId,
@@ -160,7 +247,9 @@ export function createApp({
                 approve: parsed.data.approval.approve,
               }
             : undefined,
-          previousResponseId: parsed.data.previousResponseId || undefined,
+          previousResponseId:
+            parsed.data.previousResponseId || warmupContext?.responseId,
+          agentSessionId: warmupContext?.agentSessionId,
           safetyIdentifier,
           signal: abortController.signal,
           onDelta: emitDelta,

@@ -17,6 +17,25 @@ interface StreamCallbacks {
   onApprovalRequest?: (approval: ApprovalRequest) => void
 }
 
+export async function warmupConversation(
+  clientId: string,
+  conversationId: string,
+) {
+  const response = await fetch('/api/warmup', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      clientId,
+      conversationId,
+    }),
+  })
+  if (!response.ok) {
+    throw new Error(`Agent warmup failed (${response.status}).`)
+  }
+}
+
 function parseSseBlocks(buffer: string) {
   const blocks = buffer.split(/\r?\n\r?\n/)
   return {

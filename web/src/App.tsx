@@ -18,7 +18,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 
-import { streamChat, type ChatRequest } from './chat-api'
+import { streamChat, type ChatRequest, warmupConversation } from './chat-api'
 import {
   createChatStore,
   createConversation,
@@ -107,6 +107,7 @@ function App() {
     publicDemo: true,
   })
   const abortRef = useRef<AbortController | null>(null)
+  const warmupRequestedRef = useRef(new Set<string>())
   const threadRef = useRef<HTMLDivElement | null>(null)
   const composerRef = useRef<HTMLTextAreaElement | null>(null)
 
@@ -121,6 +122,24 @@ function App() {
   useEffect(() => {
     saveChatStore(store)
   }, [store])
+
+  useEffect(() => {
+    const conversationId = activeConversation.id
+    if (
+      activeConversation.messages.length > 0 ||
+      warmupRequestedRef.current.has(conversationId)
+    ) {
+      return
+    }
+    warmupRequestedRef.current.add(conversationId)
+    warmupConversation(store.clientId, conversationId).catch(() => {
+      // The first chat falls back to the normal cold-start path.
+    })
+  }, [
+    activeConversation.id,
+    activeConversation.messages.length,
+    store.clientId,
+  ])
 
   useEffect(() => {
     fetch('/api/config')

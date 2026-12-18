@@ -46,14 +46,22 @@ describe('Responses SSE parsing', () => {
       'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"Hello"}',
     )
     const completed = parseSseEvent(
-      'event: response.completed\ndata: {"type":"response.completed","response":{"id":"resp_123","output_text":"Hello"}}',
+      'event: response.completed\ndata: {"type":"response.completed","response":{"id":"resp_123","agent_session_id":"session_123","output_text":"Hello"}}',
     )
 
     expect(extractDelta(delta)).toBe('Hello')
     expect(extractResponseMetadata(completed)).toMatchObject({
       responseId: 'resp_123',
+      agentSessionId: 'session_123',
       outputText: 'Hello',
     })
+    expect(
+      extractResponseMetadata(
+        parseSseEvent(
+          'event: response.in_progress\ndata: {"type":"response.in_progress","response":{"id":"resp_123"}}',
+        ),
+      ),
+    ).toEqual({ responseId: 'resp_123' })
   })
 
   it('suppresses a provider replay of the complete streamed text', () => {

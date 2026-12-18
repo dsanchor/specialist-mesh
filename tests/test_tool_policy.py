@@ -1,12 +1,48 @@
 from types import SimpleNamespace
 
 import pytest
-from agent_framework import Content, MiddlewareTermination
+from agent_framework import AgentResponse, Content, Message, MiddlewareTermination
 
 from agents.common import (
     HumanApprovalMiddleware,
     MutationPolicyMiddleware,
 )
+from agents.warmup import WARMUP_REQUEST, WARMUP_RESPONSE, WarmupAwareAgent
+
+
+async def test_warmup_aware_agent_skips_model_only_for_internal_control():
+    class FakeInner:
+        id = "inner-agent"
+        name = "inner-agent"
+        description = "test agent"
+
+        def __init__(self) -> None:
+            self.calls = []
+
+        def run(self, messages, **kwargs):
+            self.calls.append((messages, kwargs))
+
+            async def respond():
+                return AgentResponse(
+                    messages=[Message("assistant", ["normal"], author_name=self.name)]
+                )
+
+            return respond()
+
+    inner = FakeInner()
+    agent = WarmupAwareAgent(inner)
+
+    warmup = await agent.run(WARMUP_REQUEST)
+    stream = agent.run(WARMUP_REQUEST, stream=True)
+    updates = [update async for update in stream]
+    streamed = await stream.get_final_response()
+    normal = await agent.run("Normal request")
+
+    assert warmup.text == WARMUP_RESPONSE
+    assert "".join(update.text for update in updates) == WARMUP_RESPONSE
+    assert streamed.text == WARMUP_RESPONSE
+    assert normal.text == "normal"
+    assert [call[0] for call in inner.calls] == ["Normal request"]
 
 
 async def test_mutation_middleware_stops_matching_tool_before_execution():

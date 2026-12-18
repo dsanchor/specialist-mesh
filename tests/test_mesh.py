@@ -18,8 +18,14 @@ from azure.ai.agentserver.core import (
 
 import agents.mesh as mesh_module
 from agents.decision import RoutingPolicy
-from agents.mesh import SpecialistMeshAgent, _create_foundry_specialist
+from agents.mesh import (
+    FOUNDRY_HOSTED_SESSION_ID_STATE_KEY,
+    HISTORY_STATE_KEY,
+    SpecialistMeshAgent,
+    _create_foundry_specialist,
+)
 from agents.models import RoutingDecision
+from agents.warmup import WARMUP_REQUEST, WARMUP_RESPONSE
 
 
 class FakeRouter:
@@ -246,6 +252,88 @@ async def test_mesh_fast_paths_safe_billing_reads():
     assert "cust_acme" in follow_up.text
     assert len(executor.calls) == 2
     assert router.calls == 0
+    await mesh.close()
+
+
+async def test_mesh_warms_all_specialists_concurrently_and_reuses_runtime_session_only():
+    started: set[str] = set()
+    all_started = asyncio.Event()
+
+    class WarmableAgent(FakeAgent):
+        def run(self, messages=None, **kwargs):
+            self.run_kwargs.append(dict(kwargs))
+            session = kwargs["session"]
+            final = AgentResponse(
+                messages=[
+                    Message(
+                        "assistant",
+                        [WARMUP_RESPONSE if messages == WARMUP_REQUEST else "handled"],
+                        author_name=self.name,
+                    )
+                ]
+            )
+
+            async def updates():
+                if messages == WARMUP_REQUEST:
+                    started.add(self.name)
+                    if len(started) == 4:
+                        all_started.set()
+                    await asyncio.wait_for(all_started.wait(), timeout=1)
+                    session.state[FOUNDRY_HOSTED_SESSION_ID_STATE_KEY] = (
+                        f"{self.name}-hosted-session"
+                    )
+                yield AgentResponseUpdate(
+                    role="assistant",
+                    contents=final.messages[0].contents,
+                    author_name=self.name,
+                )
+
+            if kwargs.get("stream"):
+                return ResponseStream(updates(), finalizer=lambda _: final)
+
+            async def respond():
+                return final
+
+            return respond()
+
+    specialists = {
+        name: WarmableAgent(name)
+        for name in (
+            "billing_specialist",
+            "iam_specialist",
+            "ticket_specialist",
+            "knowledge_specialist",
+        )
+    }
+    router = FakeRouter(routing_decision())
+    mesh = SpecialistMeshAgent(
+        router=router,
+        policy=RoutingPolicy(),
+        orchestrator=FakeAgent("orchestrator"),
+        specialists=specialists,
+    )
+    session = mesh.create_session()
+
+    warmup = await asyncio.wait_for(
+        mesh.run(WARMUP_REQUEST, session=session),
+        timeout=2,
+    )
+
+    assert warmup.text == WARMUP_RESPONSE
+    assert started == set(specialists)
+    assert router.calls == 0
+    assert HISTORY_STATE_KEY not in session.state
+
+    await mesh.run("Handle this Billing request.", session=session)
+
+    billing_runs = specialists["billing_specialist"].run_kwargs
+    warmup_session = billing_runs[0]["session"]
+    real_session = billing_runs[1]["session"]
+    assert warmup_session.session_id != real_session.session_id
+    assert real_session.service_session_id is None
+    assert real_session.state[FOUNDRY_HOSTED_SESSION_ID_STATE_KEY] == (
+        "billing_specialist-hosted-session"
+    )
     await mesh.close()
 
 
