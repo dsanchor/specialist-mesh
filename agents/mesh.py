@@ -1000,7 +1000,11 @@ class SpecialistMeshAgent(BaseAgent):
         if direct is not None and direct[0] in self._read_executors:
             return direct
 
-        await self._resolve_missing_contextual_customer(latest, session)
+        await self._refresh_contextual_customer(
+            conversation_messages,
+            latest,
+            session,
+        )
         contextual = self._match_contextual_read_fast_path(
             latest,
             session,
@@ -1034,8 +1038,9 @@ class SpecialistMeshAgent(BaseAgent):
                 return prior
         return None
 
-    async def _resolve_missing_contextual_customer(
+    async def _refresh_contextual_customer(
         self,
+        conversation_messages: list[Message],
         request_text: str,
         session: AgentSession | None,
     ) -> None:
@@ -1058,26 +1063,70 @@ class SpecialistMeshAgent(BaseAgent):
             session,
             "billing_specialist",
         )
-        if self._context_string(billing, "customer_id") is not None:
-            return
-        invoice_id = self._context_string(billing, "invoice_id")
-        executor = self._read_executors.get("billing_specialist")
-        if invoice_id is None or executor is None:
-            return
-        call = Content.from_function_call(
-            uuid4().hex,
-            "billing___getInvoice",
-            id=uuid4().hex,
-            arguments={"invoice_id": invoice_id},
-        )
-        result = await executor.execute(call)
-        self._remember_tool_result(
-            session,
-            "billing_specialist",
-            call.name,
-            {"invoice_id": invoice_id},
-            _decode_tool_result(result),
-        )
+        for message in reversed(conversation_messages[:-1]):
+            text = message.text
+            customers = list(dict.fromkeys(extract_entity_values(text, "customer_id")))
+            invoices = list(dict.fromkeys(extract_entity_values(text, "invoice_id")))
+            if len(customers) == 1:
+                values: dict[str, Any] = {"customer_id": customers[0]}
+                if len(invoices) == 1:
+                    mappings = dict(
+                        billing.get("invoice_customers", {})
+                        if isinstance(billing.get("invoice_customers"), dict)
+                        else {}
+                    )
+                    mappings[invoices[0]] = customers[0]
+                    values["invoice_id"] = invoices[0]
+                    values["invoice_customers"] = mappings
+                self._persist_domain_context(
+                    session,
+                    "billing_specialist",
+                    values,
+                )
+                return
+            if len(customers) > 1 or len(invoices) > 1:
+                self._persist_domain_context(
+                    session,
+                    "billing_specialist",
+                    {"customer_id": "", "invoice_id": ""},
+                )
+                return
+            if len(invoices) == 1:
+                invoice_id = invoices[0]
+                mappings = billing.get("invoice_customers", {})
+                mapped_customer = (
+                    mappings.get(invoice_id)
+                    if isinstance(mappings, dict)
+                    else None
+                )
+                if isinstance(mapped_customer, str) and mapped_customer:
+                    self._persist_domain_context(
+                        session,
+                        "billing_specialist",
+                        {
+                            "customer_id": mapped_customer,
+                            "invoice_id": invoice_id,
+                        },
+                    )
+                    return
+                executor = self._read_executors.get("billing_specialist")
+                if executor is None:
+                    return
+                call = Content.from_function_call(
+                    uuid4().hex,
+                    "billing___getInvoice",
+                    id=uuid4().hex,
+                    arguments={"invoice_id": invoice_id},
+                )
+                result = await executor.execute(call)
+                self._remember_tool_result(
+                    session,
+                    "billing_specialist",
+                    call.name,
+                    {"invoice_id": invoice_id},
+                    _decode_tool_result(result),
+                )
+                return
 
     def _match_contextual_read_fast_path(
         self,

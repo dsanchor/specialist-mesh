@@ -336,6 +336,95 @@ async def test_mesh_reuses_only_approved_read_clarification_for_affirmative_foll
     await mesh.close()
 
 
+async def test_mesh_resolves_referential_customer_from_latest_invoice_history():
+    class FakeReadExecutor:
+        def __init__(self) -> None:
+            self.calls = []
+
+        async def execute(self, call):
+            self.calls.append(call)
+            if call.name == "billing___getInvoice":
+                return {
+                    "invoice_id": "inv_003",
+                    "customer_id": "cust_globex",
+                    "amount": 8750,
+                    "currency": "EUR",
+                    "status": "canceled",
+                }
+            return {
+                "customer_id": "cust_globex",
+                "invoice_count": 2,
+                "invoices": [
+                    {
+                        "invoice_id": "inv_003",
+                        "amount": 8750,
+                        "currency": "EUR",
+                        "status": "canceled",
+                    },
+                    {
+                        "invoice_id": "inv_004",
+                        "amount": 450,
+                        "currency": "EUR",
+                        "status": "paid",
+                    },
+                ],
+            }
+
+    executor = FakeReadExecutor()
+    mesh = SpecialistMeshAgent(
+        router=FakeRouter(routing_decision()),
+        policy=RoutingPolicy(),
+        orchestrator=FakeAgent("orchestrator"),
+        specialists={
+            "billing_specialist": FakeAgent("billing_specialist"),
+            "iam_specialist": FakeAgent("iam_specialist"),
+            "ticket_specialist": FakeAgent("ticket_specialist"),
+            "knowledge_specialist": FakeAgent("knowledge_specialist"),
+        },
+        read_executors={"billing_specialist": executor},
+    )
+    session = mesh.create_session()
+    session.state[HISTORY_STATE_KEY] = [
+        {"role": "user", "author": None, "text": "Muestra inv_005 de cust_wayne."},
+        {
+            "role": "assistant",
+            "author": "specialist-mesh",
+            "text": "inv_005 pertenece a cust_wayne.",
+        },
+        {
+            "role": "user",
+            "author": None,
+            "text": "Cancela la factura inv_003.",
+        },
+        {
+            "role": "assistant",
+            "author": "specialist-mesh",
+            "text": "La aprobación fue rechazada. No se realizó ningún cambio.",
+        },
+    ]
+    session.state["specialist_mesh.domain_context"] = {
+        "billing_specialist": {
+            "customer_id": "cust_wayne",
+            "invoice_id": "inv_005",
+        }
+    }
+
+    response = await mesh.run(
+        "¿Qué facturas tiene este cliente?",
+        session=session,
+    )
+
+    assert "cust_globex" in response.text
+    assert [call.name for call in executor.calls] == [
+        "billing___getInvoice",
+        "billing___listInvoices",
+    ]
+    assert executor.calls[-1].parse_arguments() == {
+        "customer_id": "cust_globex"
+    }
+    await mesh.close()
+
+
 async def test_mesh_never_interprets_unbound_affirmative_as_write():
     router = FakeRouter(routing_decision(mutation=0.99))
     billing = FakeAgent("billing_specialist")
