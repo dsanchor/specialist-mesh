@@ -328,6 +328,7 @@ async def test_mesh_reuses_only_approved_read_clarification_for_affirmative_foll
 
     assert "¿Quieres" in first.text
     assert "inv_001" in second.text
+    assert "factura(s)" in second.text
     assert router.calls == 1
     assert len(billing.run_kwargs) == 1
     assert len(executor.calls) == 1

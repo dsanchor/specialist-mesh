@@ -829,10 +829,17 @@ class SpecialistMeshAgent(BaseAgent):
             arguments,
             payload,
         )
+        request_text = latest_user_message(conversation_messages).text
+        if _normalized_followup(request_text) in AFFIRMATIVE_FOLLOWUPS:
+            request_text = "\n".join(
+                message.text
+                for message in conversation_messages
+                if message.role == "user" and message.text.strip()
+            )[-4_000:]
         text = _format_read_result(
             tool_name,
             payload,
-            latest_user_message(conversation_messages).text,
+            request_text,
         )
         response = AgentResponse(
             messages=[
@@ -2256,6 +2263,7 @@ def _uses_spanish(request: str) -> bool:
             "qué ",
             "cual",
             "cuál",
+            "cliente",
             "factura",
             "pendiente",
             "saldo",
