@@ -39,6 +39,7 @@ from .context import (
     build_decision_state,
     build_handoff_envelope,
     extract_entities,
+    extract_entity_values,
     handoff_message,
     latest_user_message,
 )
@@ -59,8 +60,20 @@ HISTORY_STATE_KEY = "specialist_mesh.conversation"
 PENDING_APPROVAL_STATE_KEY = "specialist_mesh.pending_approval"
 SPECIALIST_HOSTED_SESSIONS_STATE_KEY = "specialist_mesh.specialist_hosted_sessions"
 FOUNDRY_HOSTED_SESSION_ID_STATE_KEY = "foundry_hosted_agent_session_id"
+DOMAIN_CONTEXT_STATE_KEY = "specialist_mesh.domain_context"
 WARMUP_TIMEOUT_SECONDS = 30.0
 WARMUP_SESSION_TTL_SECONDS = 20 * 60
+AFFIRMATIVE_FOLLOWUPS = frozenset(
+    {
+        "sí",
+        "si",
+        "yes",
+        "ok",
+        "vale",
+        "adelante",
+        "de acuerdo",
+    }
+)
 
 MUTATION_PATTERN = re.compile(
     r"\b(?:"
@@ -311,6 +324,12 @@ class SpecialistMeshAgent(BaseAgent):
                     finalizer=lambda _updates: response,
                 )
 
+            pending_response = self._pending_approval_notice(session, normalized)
+            if pending_response is not None:
+                response, conversation_messages = pending_response
+                self._persist_history(session, conversation_messages, response.messages)
+                return self._response_stream(response)
+
             (
                 target,
                 target_messages,
@@ -327,9 +346,21 @@ class SpecialistMeshAgent(BaseAgent):
                 response, conversation_messages = await self._invoke_read_fast_path(
                     read_fast_path,
                     conversation_messages=conversation_messages,
+                    session=session,
                 )
                 self._persist_history(session, conversation_messages, response.messages)
                 return self._response_stream(response)
+
+            unresolved_affirmative = self._unresolved_affirmative_notice(
+                conversation_messages
+            )
+            if unresolved_affirmative is not None:
+                self._persist_history(
+                    session,
+                    conversation_messages,
+                    unresolved_affirmative.messages,
+                )
+                return self._response_stream(unresolved_affirmative)
 
             def persist_final_response(response: AgentResponse) -> None:
                 self._persist_specialist_hosted_session(
@@ -378,6 +409,12 @@ class SpecialistMeshAgent(BaseAgent):
             self._persist_history(session, conversation_messages, response.messages)
             return response
 
+        pending_response = self._pending_approval_notice(session, messages)
+        if pending_response is not None:
+            response, conversation_messages = pending_response
+            self._persist_history(session, conversation_messages, response.messages)
+            return response
+
         (
             target,
             target_messages,
@@ -390,9 +427,21 @@ class SpecialistMeshAgent(BaseAgent):
             response, conversation_messages = await self._invoke_read_fast_path(
                 read_fast_path,
                 conversation_messages=conversation_messages,
+                session=session,
             )
             self._persist_history(session, conversation_messages, response.messages)
             return response
+
+        unresolved_affirmative = self._unresolved_affirmative_notice(
+            conversation_messages
+        )
+        if unresolved_affirmative is not None:
+            self._persist_history(
+                session,
+                conversation_messages,
+                unresolved_affirmative.messages,
+            )
+            return unresolved_affirmative
 
         response = await self._invoke_target_buffered(
             target,
@@ -414,6 +463,58 @@ class SpecialistMeshAgent(BaseAgent):
         )
         self._persist_history(session, conversation_messages, response.messages)
         return response
+
+    @staticmethod
+    def _unresolved_affirmative_notice(
+        conversation_messages: list[Message],
+    ) -> AgentResponse | None:
+        latest = _normalized_followup(
+            latest_user_message(conversation_messages).text
+        )
+        if latest not in AFFIRMATIVE_FOLLOWUPS:
+            return None
+        return AgentResponse(
+            messages=[
+                Message(
+                    role="assistant",
+                    contents=[
+                        (
+                            "No hay una consulta de lectura pendiente que pueda confirmar. "
+                            "Indica qué información quieres consultar. Las operaciones de "
+                            "escritura solo se autorizan mediante Aprobar o Rechazar."
+                        )
+                    ],
+                    author_name="specialist-mesh",
+                )
+            ]
+        )
+
+    def _pending_approval_notice(
+        self,
+        session: AgentSession | None,
+        messages: list[Message],
+    ) -> tuple[AgentResponse, list[Message]] | None:
+        if session is None or self._load_pending_approval(session) is None:
+            return None
+        conversation_messages = self._conversation_messages(session, messages)
+        return (
+            AgentResponse(
+                messages=[
+                    Message(
+                        role="assistant",
+                        contents=[
+                            (
+                                "Hay una operación pendiente de aprobación humana. "
+                                "Usa Aprobar o Rechazar en la tarjeta antes de iniciar otra "
+                                "solicitud. No se ha realizado ningún cambio nuevo."
+                            )
+                        ],
+                        author_name="specialist-mesh",
+                    )
+                ]
+            ),
+            conversation_messages,
+        )
 
     async def _run_warmup(
         self,
@@ -529,7 +630,7 @@ class SpecialistMeshAgent(BaseAgent):
                     continue
                 update_text = update.text
                 if (
-                    len(published_text) >= 32
+                    len(published_text) >= 16
                     and update_text == published_text
                 ):
                     continue
@@ -597,8 +698,9 @@ class SpecialistMeshAgent(BaseAgent):
         if function_call is None:
             raise ValueError("The approval response is missing its operation.")
 
-        conversation_messages = [*self._load_history(session), *messages]
+        conversation_messages = self._conversation_messages(session, messages)
         session.state.pop(PENDING_APPROVAL_STATE_KEY, None)
+        self._remember_function_call(session, participant, function_call)
         if approval_response.approved is not True:
             logger.info(
                 "Approved operation rejected participant=%s tool=%s",
@@ -634,6 +736,13 @@ class SpecialistMeshAgent(BaseAgent):
             function_call.name,
         )
         result = await executor.execute(function_call)
+        self._remember_tool_result(
+            session,
+            participant,
+            function_call.name,
+            function_call.parse_arguments() or {},
+            _decode_tool_result(result),
+        )
         approval_result = json.dumps(
             {
                 "participant": participant,
@@ -693,6 +802,7 @@ class SpecialistMeshAgent(BaseAgent):
         fast_path: tuple[ParticipantName, str, dict[str, Any]],
         *,
         conversation_messages: list[Message],
+        session: AgentSession | None,
     ) -> tuple[AgentResponse, list[Message]]:
         participant, tool_name, arguments = fast_path
         executor = self._read_executors.get(participant)
@@ -712,6 +822,13 @@ class SpecialistMeshAgent(BaseAgent):
         )
         result = await executor.execute(function_call)
         payload = _decode_tool_result(result)
+        self._remember_tool_result(
+            session,
+            participant,
+            tool_name,
+            arguments,
+            payload,
+        )
         text = _format_read_result(
             tool_name,
             payload,
@@ -773,15 +890,21 @@ class SpecialistMeshAgent(BaseAgent):
         tuple[ParticipantName, str, dict[str, Any]] | None,
     ]:
         await self.open()
-        conversation_messages = [*self._load_history(session), *messages]
+        conversation_messages = self._conversation_messages(session, messages)
         pending_approval = self._load_pending_approval(session)
         if pending_approval is not None:
             raise ValueError(
                 "Approve or reject the pending operation before starting another request."
             )
 
-        direct_read_fast_path = self._match_direct_read_fast_path(
-            conversation_messages
+        self._rebuild_context_from_history(session, conversation_messages)
+        self._remember_user_context(
+            session,
+            latest_user_message(conversation_messages).text,
+        )
+        direct_read_fast_path = await self._match_direct_read_fast_path(
+            conversation_messages,
+            session,
         )
         if direct_read_fast_path is not None:
             participant, _tool_name, _arguments = direct_read_fast_path
@@ -857,6 +980,7 @@ class SpecialistMeshAgent(BaseAgent):
             correlation_id=uuid4().hex,
             max_context_messages=min(self._max_context_messages, 3),
         )
+        self._apply_active_context_to_envelope(session, envelope)
         return (
             specialist,
             [handoff_message(envelope)],
@@ -866,14 +990,23 @@ class SpecialistMeshAgent(BaseAgent):
             read_fast_path,
         )
 
-    def _match_direct_read_fast_path(
+    async def _match_direct_read_fast_path(
         self,
         conversation_messages: list[Message],
+        session: AgentSession | None,
     ) -> tuple[ParticipantName, str, dict[str, Any]] | None:
         latest = latest_user_message(conversation_messages).text
         direct = self._match_read_request(None, latest)
         if direct is not None and direct[0] in self._read_executors:
             return direct
+
+        await self._resolve_missing_contextual_customer(latest, session)
+        contextual = self._match_contextual_read_fast_path(
+            latest,
+            session,
+        )
+        if contextual is not None:
+            return contextual
 
         if _normalized_followup(latest) not in ALL_CLIENTS_FOLLOWUPS:
             return None
@@ -901,6 +1034,223 @@ class SpecialistMeshAgent(BaseAgent):
                 return prior
         return None
 
+    async def _resolve_missing_contextual_customer(
+        self,
+        request_text: str,
+        session: AgentSession | None,
+    ) -> None:
+        if session is None:
+            return
+        lowered = request_text.casefold()
+        if not any(
+            marker in lowered
+            for marker in (
+                "este cliente",
+                "ese cliente",
+                "dicho cliente",
+                "el cliente",
+                "sus facturas",
+                "esas facturas",
+            )
+        ):
+            return
+        billing = self._participant_domain_context(
+            session,
+            "billing_specialist",
+        )
+        if self._context_string(billing, "customer_id") is not None:
+            return
+        invoice_id = self._context_string(billing, "invoice_id")
+        executor = self._read_executors.get("billing_specialist")
+        if invoice_id is None or executor is None:
+            return
+        call = Content.from_function_call(
+            uuid4().hex,
+            "billing___getInvoice",
+            id=uuid4().hex,
+            arguments={"invoice_id": invoice_id},
+        )
+        result = await executor.execute(call)
+        self._remember_tool_result(
+            session,
+            "billing_specialist",
+            call.name,
+            {"invoice_id": invoice_id},
+            _decode_tool_result(result),
+        )
+
+    def _match_contextual_read_fast_path(
+        self,
+        request_text: str,
+        session: AgentSession | None,
+    ) -> tuple[ParticipantName, str, dict[str, Any]] | None:
+        if session is None or _looks_mutating(request_text):
+            return None
+        context = self._load_domain_context(session)
+        normalized = _normalized_followup(request_text)
+        customer_ids = extract_entity_values(request_text, "customer_id")
+        invoice_ids = extract_entity_values(request_text, "invoice_id")
+        user_ids = extract_entity_values(request_text, "user_id")
+
+        participants = [
+            participant
+            for participant, has_signal in (
+                ("billing_specialist", bool(customer_ids or invoice_ids)),
+                ("iam_specialist", bool(user_ids)),
+            )
+            if has_signal
+        ]
+        pending_participants: list[ParticipantName] = [
+            participant
+            for participant in ("billing_specialist", "iam_specialist")
+            if isinstance(context.get(participant), dict)
+            and isinstance(context[participant].get("pending_read"), dict)
+        ]
+        if not participants:
+            participants = pending_participants
+        if not participants:
+            lowered = request_text.casefold()
+            if any(
+                term in lowered
+                for term in (
+                    "factura",
+                    "saldo",
+                    "cliente",
+                    "balance",
+                    "invoice",
+                    "billing",
+                )
+            ):
+                participants = ["billing_specialist"]
+            elif any(
+                term in lowered
+                for term in ("usuario", "user", "permiso", "role")
+            ):
+                participants = ["iam_specialist"]
+
+        for participant in participants:
+            participant_context = context.get(participant, {})
+            if not isinstance(participant_context, dict):
+                continue
+            pending = participant_context.get("pending_read")
+            if isinstance(pending, dict):
+                filled = self._fill_pending_read(
+                    pending,
+                    customer_id=customer_ids[-1] if customer_ids else None,
+                    invoice_id=invoice_ids[-1] if invoice_ids else None,
+                    user_id=user_ids[-1] if user_ids else None,
+                    affirmed=normalized in AFFIRMATIVE_FOLLOWUPS,
+                )
+                if filled is not None:
+                    if participant in self._read_executors:
+                        return participant, filled["tool"], dict(filled["arguments"])
+                    return None
+
+        lowered = request_text.casefold()
+        uses_billing_context = (
+            any(
+                term in lowered
+                for term in (
+                    "este cliente",
+                    "ese cliente",
+                    "dicho cliente",
+                    "el cliente",
+                    "último cliente",
+                    "ultimo cliente",
+                    "sus facturas",
+                    "esas facturas",
+                    "facturas de este",
+                )
+            )
+            or (
+                any(
+                    term in lowered
+                    for term in ("factura", "saldo", "balance", "historial", "actividad")
+                )
+                and "clientes" not in lowered
+            )
+        )
+        if uses_billing_context:
+            billing_context = context.get("billing_specialist", {})
+            if isinstance(billing_context, dict):
+                matched = self._match_read_request(
+                    "billing_specialist",
+                    request_text,
+                    default_customer_id=self._context_string(
+                        billing_context,
+                        "customer_id",
+                    ),
+                    default_invoice_id=self._context_string(
+                        billing_context,
+                        "invoice_id",
+                    ),
+                )
+                if matched is not None and matched[0] in self._read_executors:
+                    return matched
+
+        uses_iam_context = any(
+            term in lowered
+            for term in (
+                "este usuario",
+                "ese usuario",
+                "dicho usuario",
+                "sus permisos",
+                "sus roles",
+            )
+        ) or any(
+            term in lowered
+            for term in ("perfil", "permiso", "permissions", "role", "roles")
+        )
+        if uses_iam_context:
+            iam_context = context.get("iam_specialist", {})
+            if isinstance(iam_context, dict):
+                matched = self._match_read_request(
+                    "iam_specialist",
+                    request_text,
+                    default_user_id=self._context_string(iam_context, "user_id"),
+                )
+                if matched is not None and matched[0] in self._read_executors:
+                    return matched
+        return None
+
+    @staticmethod
+    def _fill_pending_read(
+        pending: dict[str, Any],
+        *,
+        customer_id: str | None,
+        invoice_id: str | None,
+        user_id: str | None,
+        affirmed: bool,
+    ) -> dict[str, Any] | None:
+        tool = pending.get("tool")
+        arguments = pending.get("arguments")
+        if not isinstance(tool, str) or not isinstance(arguments, dict):
+            return None
+        resolved = dict(arguments)
+        if customer_id is not None:
+            resolved["customer_id"] = customer_id
+        if invoice_id is not None:
+            resolved["invoice_id"] = invoice_id
+        if user_id is not None:
+            resolved["user_id"] = user_id
+
+        required = {
+            "billing___listInvoices": ("customer_id",),
+            "billing___getAccountBalance": ("customer_id",),
+            "billing___getBillingHistory": ("customer_id",),
+            "billing___getInvoice": ("invoice_id",),
+            "iam___getUser": ("user_id",),
+            "iam___getUserPermissions": ("user_id",),
+        }.get(tool, ())
+        has_new_identifier = any(
+            value is not None for value in (customer_id, invoice_id, user_id)
+        )
+        if not affirmed and not has_new_identifier:
+            return None
+        if any(not isinstance(resolved.get(key), str) for key in required):
+            return None
+        return {"tool": tool, "arguments": resolved}
+
     def _match_read_fast_path(
         self,
         decision: RoutingDecision,
@@ -916,14 +1266,18 @@ class SpecialistMeshAgent(BaseAgent):
     def _match_read_request(
         participant: ParticipantName | None,
         request_text: str,
+        *,
+        default_customer_id: str | None = None,
+        default_invoice_id: str | None = None,
+        default_user_id: str | None = None,
     ) -> tuple[ParticipantName, str, dict[str, Any]] | None:
         if _looks_mutating(request_text):
             return None
         lowered = request_text.casefold()
         entities = extract_entities(request_text)
-        customer_id = entities.get("customer_id")
-        invoice_id = entities.get("invoice_id")
-        user_id = entities.get("user_id")
+        customer_id = entities.get("customer_id") or default_customer_id
+        invoice_id = entities.get("invoice_id") or default_invoice_id
+        user_id = entities.get("user_id") or default_user_id
 
         if participant in (None, "billing_specialist"):
             asks_for_customers = any(
@@ -960,7 +1314,11 @@ class SpecialistMeshAgent(BaseAgent):
                     "billing___listCustomersWithPendingInvoices",
                     {},
                 )
-            if invoice_id and any(term in lowered for term in ("factura", "invoice")):
+            if (
+                invoice_id
+                and not any(term in lowered for term in ("facturas", "invoices"))
+                and any(term in lowered for term in ("factura", "invoice"))
+            ):
                 return (
                     "billing_specialist",
                     "billing___getInvoice",
@@ -1017,6 +1375,362 @@ class SpecialistMeshAgent(BaseAgent):
                 )
 
         return None
+
+    @staticmethod
+    def _context_string(context: Mapping[str, Any], key: str) -> str | None:
+        value = context.get(key)
+        return value if isinstance(value, str) and value else None
+
+    @staticmethod
+    def _load_domain_context(session: AgentSession | None) -> dict[str, Any]:
+        if session is None:
+            return {}
+        stored = session.state.get(DOMAIN_CONTEXT_STATE_KEY, {})
+        if not isinstance(stored, dict):
+            raise ValueError("Stored Specialist Mesh domain context is invalid.")
+        return stored
+
+    @classmethod
+    def _participant_domain_context(
+        cls,
+        session: AgentSession | None,
+        participant: ParticipantName,
+    ) -> dict[str, Any]:
+        context = cls._load_domain_context(session)
+        participant_context = context.get(participant, {})
+        return participant_context if isinstance(participant_context, dict) else {}
+
+    @classmethod
+    def _persist_domain_context(
+        cls,
+        session: AgentSession | None,
+        participant: ParticipantName,
+        values: Mapping[str, Any],
+    ) -> None:
+        if session is None:
+            return
+        context = dict(cls._load_domain_context(session))
+        current = context.get(participant, {})
+        if not isinstance(current, dict):
+            raise ValueError("Stored Specialist Mesh participant context is invalid.")
+        session.state[DOMAIN_CONTEXT_STATE_KEY] = {
+            **context,
+            participant: {
+                **current,
+                **values,
+            },
+        }
+
+    @classmethod
+    def _rebuild_context_from_history(
+        cls,
+        session: AgentSession | None,
+        conversation_messages: list[Message],
+    ) -> None:
+        if session is None:
+            return
+        latest_user_index = max(
+            (
+                index
+                for index, message in enumerate(conversation_messages)
+                if message.role == "user" and message.text.strip()
+            ),
+            default=-1,
+        )
+        assistant_index = next(
+            (
+                index
+                for index in range(latest_user_index - 1, -1, -1)
+                if conversation_messages[index].role == "assistant"
+                and conversation_messages[index].text.strip()
+            ),
+            None,
+        )
+        if assistant_index is None:
+            return
+        cls._remember_message_context(
+            session,
+            conversation_messages[:assistant_index],
+            [conversation_messages[assistant_index]],
+        )
+
+    @classmethod
+    def _remember_user_context(
+        cls,
+        session: AgentSession | None,
+        request_text: str,
+    ) -> None:
+        if session is None:
+            return
+
+        billing = dict(
+            cls._participant_domain_context(session, "billing_specialist")
+        )
+        customers = extract_entity_values(request_text, "customer_id")
+        invoices = extract_entity_values(request_text, "invoice_id")
+        if customers:
+            customer_id = customers[-1]
+            prior_customer = cls._context_string(billing, "customer_id")
+            billing["customer_id"] = customer_id
+            if prior_customer != customer_id:
+                billing.pop("invoice_id", None)
+        if invoices:
+            invoice_id = invoices[-1]
+            prior_invoice = cls._context_string(billing, "invoice_id")
+            billing["invoice_id"] = invoice_id
+            mappings = billing.get("invoice_customers", {})
+            mapped_customer = (
+                mappings.get(invoice_id) if isinstance(mappings, dict) else None
+            )
+            if isinstance(mapped_customer, str) and mapped_customer:
+                billing["customer_id"] = mapped_customer
+            elif prior_invoice != invoice_id and not customers:
+                billing.pop("customer_id", None)
+        if _looks_mutating(request_text):
+            billing.pop("pending_read", None)
+        cls._persist_domain_context(session, "billing_specialist", billing)
+
+        iam = dict(cls._participant_domain_context(session, "iam_specialist"))
+        users = extract_entity_values(request_text, "user_id")
+        if users:
+            iam["user_id"] = users[-1]
+        if _looks_mutating(request_text):
+            iam.pop("pending_read", None)
+        cls._persist_domain_context(session, "iam_specialist", iam)
+
+    @classmethod
+    def _remember_function_call(
+        cls,
+        session: AgentSession | None,
+        participant: ParticipantName,
+        function_call: Content,
+    ) -> None:
+        if session is None:
+            return
+        cls._remember_tool_result(
+            session,
+            participant,
+            function_call.name,
+            function_call.parse_arguments() or {},
+            {},
+        )
+
+    @classmethod
+    def _remember_tool_result(
+        cls,
+        session: AgentSession | None,
+        participant: ParticipantName,
+        tool_name: str,
+        arguments: Mapping[str, Any],
+        payload: Any,
+    ) -> None:
+        if session is None:
+            return
+        context = dict(cls._participant_domain_context(session, participant))
+        if participant == "billing_specialist":
+            customer_id = arguments.get("customer_id")
+            invoice_id = arguments.get("invoice_id")
+            mappings = dict(
+                context.get("invoice_customers", {})
+                if isinstance(context.get("invoice_customers"), dict)
+                else {}
+            )
+            if isinstance(customer_id, str) and customer_id:
+                context["customer_id"] = customer_id
+            if isinstance(invoice_id, str) and invoice_id:
+                context["invoice_id"] = invoice_id
+                mapped_customer = mappings.get(invoice_id)
+                if isinstance(mapped_customer, str) and mapped_customer:
+                    context["customer_id"] = mapped_customer
+                else:
+                    context.pop("customer_id", None)
+
+            if isinstance(payload, Mapping):
+                result_customer = payload.get("customer_id")
+                result_invoice = payload.get("invoice_id")
+                if isinstance(result_customer, str) and result_customer:
+                    context["customer_id"] = result_customer
+                if isinstance(result_invoice, str) and result_invoice:
+                    context["invoice_id"] = result_invoice
+                mapped_invoice = (
+                    result_invoice
+                    if isinstance(result_invoice, str) and result_invoice
+                    else (
+                        invoice_id
+                        if isinstance(invoice_id, str) and invoice_id
+                        else None
+                    )
+                )
+                if (
+                    mapped_invoice is not None
+                    and isinstance(result_customer, str)
+                    and result_customer
+                ):
+                    mappings[mapped_invoice] = result_customer
+                    context["invoice_customers"] = mappings
+                customers = payload.get("customers")
+                if isinstance(customers, list) and len(customers) > 1:
+                    context.pop("customer_id", None)
+        elif participant == "iam_specialist":
+            user_id = arguments.get("user_id")
+            if isinstance(user_id, str) and user_id:
+                context["user_id"] = user_id
+            if isinstance(payload, Mapping):
+                result_user = payload.get("user_id")
+                if isinstance(result_user, str) and result_user:
+                    context["user_id"] = result_user
+
+        normalized_tool = tool_name.rsplit("___", 1)[-1]
+        if normalized_tool in BILLING_READ_TOOLS | IAM_READ_TOOLS:
+            context["last_read"] = {
+                "tool": tool_name,
+                "arguments": dict(arguments),
+            }
+            context.pop("pending_read", None)
+        else:
+            context.pop("pending_read", None)
+        cls._persist_domain_context(session, participant, context)
+
+    @classmethod
+    def _remember_message_context(
+        cls,
+        session: AgentSession | None,
+        conversation_messages: list[Message],
+        response_messages: list[Message],
+    ) -> None:
+        if session is None:
+            return
+        request_text = (
+            latest_user_message(conversation_messages).text
+            if any(
+                message.role == "user" and message.text.strip()
+                for message in conversation_messages
+            )
+            else ""
+        )
+        response_text = "\n".join(
+            message.text for message in response_messages if message.text.strip()
+        )
+        cls._remember_user_context(session, request_text)
+
+        billing = dict(
+            cls._participant_domain_context(session, "billing_specialist")
+        )
+        response_customers = extract_entity_values(response_text, "customer_id")
+        response_invoices = extract_entity_values(response_text, "invoice_id")
+        if len(set(response_customers)) == 1:
+            billing["customer_id"] = response_customers[-1]
+        elif len(set(response_customers)) > 1:
+            billing.pop("customer_id", None)
+        if len(set(response_invoices)) == 1:
+            billing["invoice_id"] = response_invoices[-1]
+            if len(set(response_customers)) == 1:
+                mappings = dict(
+                    billing.get("invoice_customers", {})
+                    if isinstance(billing.get("invoice_customers"), dict)
+                    else {}
+                )
+                mappings[response_invoices[-1]] = response_customers[-1]
+                billing["invoice_customers"] = mappings
+
+        pending = cls._pending_read_from_messages(request_text, response_text)
+        if pending is not None:
+            billing.update(pending)
+        elif response_text and "?" not in response_text:
+            billing.pop("pending_read", None)
+        cls._persist_domain_context(session, "billing_specialist", billing)
+
+        iam = dict(cls._participant_domain_context(session, "iam_specialist"))
+        response_users = extract_entity_values(response_text, "user_id")
+        if len(set(response_users)) == 1:
+            iam["user_id"] = response_users[-1]
+        iam_pending = cls._pending_read_from_messages(
+            request_text,
+            response_text,
+            participant="iam_specialist",
+        )
+        if iam_pending is not None:
+            iam.update(iam_pending)
+        elif response_text and "?" not in response_text:
+            iam.pop("pending_read", None)
+        cls._persist_domain_context(session, "iam_specialist", iam)
+
+    @classmethod
+    def _pending_read_from_messages(
+        cls,
+        request_text: str,
+        response_text: str,
+        *,
+        participant: ParticipantName = "billing_specialist",
+    ) -> dict[str, Any] | None:
+        if "?" not in response_text or _looks_mutating(response_text):
+            return None
+        combined = f"{request_text}\n{response_text}".casefold()
+        entities = extract_entities(f"{request_text}\n{response_text}")
+        if participant == "billing_specialist":
+            if "saldo" in combined or "balance" in combined:
+                tool = "billing___getAccountBalance"
+            elif "historial" in combined or "actividad" in combined:
+                tool = "billing___getBillingHistory"
+            elif "factura específica" in combined or (
+                "factura" in combined and "identificador" in combined
+            ):
+                tool = "billing___getInvoice"
+            elif "factura" in combined or "invoice" in combined:
+                tool = "billing___listInvoices"
+            else:
+                return None
+            return {
+                "pending_read": {
+                    "tool": tool,
+                    "arguments": {
+                        key: value
+                        for key, value in entities.items()
+                        if key in {"customer_id", "invoice_id"}
+                    },
+                }
+            }
+
+        if "permiso" in combined or "role" in combined or "rol" in combined:
+            tool = "iam___getUserPermissions"
+        elif "usuario" in combined or "user" in combined or "perfil" in combined:
+            tool = "iam___getUser"
+        else:
+            return None
+        arguments = {}
+        if "user_id" in entities:
+            arguments["user_id"] = entities["user_id"]
+        return {
+            "pending_read": {
+                "tool": tool,
+                "arguments": arguments,
+            }
+        }
+
+    @classmethod
+    def _apply_active_context_to_envelope(
+        cls,
+        session: AgentSession | None,
+        envelope: Any,
+    ) -> None:
+        participant = envelope.participant
+        context = cls._participant_domain_context(session, participant)
+        if participant == "billing_specialist":
+            customer_id = cls._context_string(context, "customer_id")
+            invoice_id = cls._context_string(context, "invoice_id")
+            envelope.entities = {
+                **envelope.entities,
+                **(
+                    {"customer_id": customer_id}
+                    if customer_id is not None
+                    else {}
+                ),
+                **({"invoice_id": invoice_id} if invoice_id is not None else {}),
+            }
+        elif participant == "iam_specialist":
+            user_id = cls._context_string(context, "user_id")
+            if user_id is not None:
+                envelope.entities = {**envelope.entities, "user_id": user_id}
 
     @staticmethod
     def _load_specialist_hosted_session(
@@ -1118,15 +1832,57 @@ class SpecialistMeshAgent(BaseAgent):
             )
         return history
 
+    @classmethod
+    def _conversation_messages(
+        cls,
+        session: AgentSession | None,
+        incoming_messages: list[Message],
+    ) -> list[Message]:
+        stored = cls._visible_history_messages(cls._load_history(session))
+        incoming = cls._visible_history_messages(incoming_messages)
+        if not stored:
+            return incoming
+        stored_keys = [cls._history_message_key(message) for message in stored]
+        incoming_keys = [cls._history_message_key(message) for message in incoming]
+        if len(stored_keys) <= len(incoming_keys):
+            for index in range(len(incoming_keys) - len(stored_keys) + 1):
+                if incoming_keys[index : index + len(stored_keys)] == stored_keys:
+                    return incoming
+        max_overlap = min(len(stored), len(incoming))
+        for overlap in range(max_overlap, 0, -1):
+            if stored_keys[-overlap:] == incoming_keys[:overlap]:
+                return [*stored, *incoming[overlap:]]
+        return [*stored, *incoming]
+
     @staticmethod
+    def _visible_history_messages(messages: list[Message]) -> list[Message]:
+        return [
+            message
+            for message in messages
+            if message.text.strip() not in {WARMUP_REQUEST, WARMUP_RESPONSE}
+        ]
+
+    @staticmethod
+    def _history_message_key(message: Message) -> tuple[str, str]:
+        return message.role, message.text
+
+    @classmethod
     def _persist_history(
+        cls,
         session: AgentSession | None,
         conversation_messages: list[Message],
         response_messages: list[Message],
     ) -> None:
         if session is None:
             return
-        messages = [*conversation_messages, *response_messages]
+        visible_conversation = cls._visible_history_messages(conversation_messages)
+        visible_responses = cls._visible_history_messages(response_messages)
+        cls._remember_message_context(
+            session,
+            visible_conversation,
+            visible_responses,
+        )
+        messages = [*visible_conversation, *visible_responses]
         session.state[HISTORY_STATE_KEY] = [
             {
                 "role": message.role,

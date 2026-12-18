@@ -41,7 +41,7 @@ export function deduplicateFinalDelta(currentText, delta) {
   if (!delta) {
     return ''
   }
-  if (currentText.length >= 32 && delta === currentText) {
+  if (currentText.length >= 16 && delta === currentText) {
     return ''
   }
   return delta

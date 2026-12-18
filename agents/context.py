@@ -182,6 +182,14 @@ def extract_entities(text: str) -> dict[str, str]:
     return entities
 
 
+def extract_entity_values(text: str, name: str) -> list[str]:
+    pattern = ENTITY_PATTERNS[name]
+    return [
+        match.group("number") if name == "issue_number" else match.group(0)
+        for match in pattern.finditer(text)
+    ]
+
+
 def _is_relevant_context(text: str, participant: ParticipantName) -> bool:
     allowed_entities = DOMAIN_ENTITY_KEYS[participant]
     if allowed_entities.intersection(extract_entities(text)):

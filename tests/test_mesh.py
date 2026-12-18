@@ -255,6 +255,109 @@ async def test_mesh_fast_paths_safe_billing_reads():
     await mesh.close()
 
 
+async def test_mesh_reuses_only_approved_read_clarification_for_affirmative_followup():
+    class ClarifyingAgent(FakeAgent):
+        def run(self, messages=None, **kwargs):
+            self.messages.extend(messages or [])
+            self.run_kwargs.append(dict(kwargs))
+            final = AgentResponse(
+                messages=[
+                    Message(
+                        "assistant",
+                        ["¿Quieres que consulte las facturas del cliente cust_acme?"],
+                        author_name=self.name,
+                    )
+                ]
+            )
+
+            async def updates():
+                yield AgentResponseUpdate(
+                    role="assistant",
+                    contents=final.messages[0].contents,
+                    author_name=self.name,
+                )
+
+            return ResponseStream(updates(), finalizer=lambda _: final)
+
+    class FakeReadExecutor:
+        def __init__(self) -> None:
+            self.calls = []
+
+        async def execute(self, call):
+            self.calls.append(call)
+            return {
+                "customer_id": "cust_acme",
+                "invoice_count": 2,
+                "invoices": [
+                    {
+                        "invoice_id": "inv_001",
+                        "amount": 1500,
+                        "currency": "USD",
+                        "status": "canceled",
+                        "due_date": "2026-07-15",
+                    },
+                    {
+                        "invoice_id": "inv_002",
+                        "amount": 320.5,
+                        "currency": "USD",
+                        "status": "paid",
+                        "due_date": "2026-06-30",
+                    },
+                ],
+            }
+
+    router = FakeRouter(routing_decision())
+    billing = ClarifyingAgent("billing_specialist")
+    executor = FakeReadExecutor()
+    mesh = SpecialistMeshAgent(
+        router=router,
+        policy=RoutingPolicy(),
+        orchestrator=FakeAgent("orchestrator"),
+        specialists={
+            "billing_specialist": billing,
+            "iam_specialist": FakeAgent("iam_specialist"),
+            "ticket_specialist": FakeAgent("ticket_specialist"),
+            "knowledge_specialist": FakeAgent("knowledge_specialist"),
+        },
+        read_executors={"billing_specialist": executor},
+    )
+    session = mesh.create_session()
+
+    first = await mesh.run("Quiero consultar las facturas.", session=session)
+    second = await mesh.run("Sí", session=session)
+
+    assert "¿Quieres" in first.text
+    assert "inv_001" in second.text
+    assert router.calls == 1
+    assert len(billing.run_kwargs) == 1
+    assert len(executor.calls) == 1
+    assert executor.calls[0].name == "billing___listInvoices"
+    assert executor.calls[0].parse_arguments() == {"customer_id": "cust_acme"}
+    await mesh.close()
+
+
+async def test_mesh_never_interprets_unbound_affirmative_as_write():
+    router = FakeRouter(routing_decision(mutation=0.99))
+    billing = FakeAgent("billing_specialist")
+    mesh = SpecialistMeshAgent(
+        router=router,
+        policy=RoutingPolicy(allow_mutating_operations=True),
+        orchestrator=FakeAgent("orchestrator"),
+        specialists={
+            "billing_specialist": billing,
+            "iam_specialist": FakeAgent("iam_specialist"),
+            "ticket_specialist": FakeAgent("ticket_specialist"),
+            "knowledge_specialist": FakeAgent("knowledge_specialist"),
+        },
+    )
+
+    response = await mesh.run("Sí")
+
+    assert "operaciones de escritura solo se autorizan" in response.text
+    assert not billing.run_kwargs
+    await mesh.close()
+
+
 async def test_mesh_warms_all_specialists_concurrently_and_reuses_runtime_session_only():
     started: set[str] = set()
     all_started = asyncio.Event()
@@ -326,6 +429,11 @@ async def test_mesh_warms_all_specialists_concurrently_and_reuses_runtime_sessio
 
     await mesh.run("Handle this Billing request.", session=session)
 
+    stored_history = session.state[HISTORY_STATE_KEY]
+    assert all(
+        item["text"] not in {WARMUP_REQUEST, WARMUP_RESPONSE}
+        for item in stored_history
+    )
     billing_runs = specialists["billing_specialist"].run_kwargs
     warmup_session = billing_runs[0]["session"]
     real_session = billing_runs[1]["session"]
@@ -690,12 +798,42 @@ async def test_mesh_executes_only_the_approved_specialist_operation():
 
         async def execute(self, call):
             self.calls.append(call)
-            return {"invoice_id": "inv_001", "status": "canceled"}
+            return {
+                "invoice_id": "inv_001",
+                "customer_id": "cust_acme",
+                "status": "canceled",
+            }
+
+    class FakeReadExecutor:
+        def __init__(self) -> None:
+            self.calls = []
+
+        async def execute(self, call):
+            self.calls.append(call)
+            return {
+                "customer_id": "cust_acme",
+                "invoice_count": 2,
+                "invoices": [
+                    {
+                        "invoice_id": "inv_001",
+                        "amount": 1500,
+                        "currency": "USD",
+                        "status": "canceled",
+                    },
+                    {
+                        "invoice_id": "inv_002",
+                        "amount": 320.5,
+                        "currency": "USD",
+                        "status": "paid",
+                    },
+                ],
+            }
 
     router = FakeRouter(routing_decision())
     billing = ApprovalAgent()
     orchestrator = FakeAgent("orchestrator")
     executor = FakeApprovalExecutor()
+    read_executor = FakeReadExecutor()
     mesh = SpecialistMeshAgent(
         router=router,
         policy=RoutingPolicy(allow_mutating_operations=True),
@@ -707,6 +845,7 @@ async def test_mesh_executes_only_the_approved_specialist_operation():
             "knowledge_specialist": FakeAgent("knowledge_specialist"),
         },
         approval_executors={"billing_specialist": executor},
+        read_executors={"billing_specialist": read_executor},
     )
     session = mesh.create_session()
 
@@ -716,6 +855,16 @@ async def test_mesh_executes_only_the_approved_specialist_operation():
     assert list(_load_pending_approval_requests(session)) == ["approval-id"]
     assert billing.child_sessions[0] is not None
     assert router.calls == 1
+
+    blocked = await mesh.run(
+        "¿Qué facturas tiene este cliente?",
+        session=session,
+    )
+
+    assert "operación pendiente de aprobación" in blocked.text
+    assert router.calls == 1
+    assert len(billing.run_kwargs) == 1
+    assert not read_executor.calls
 
     approved = await mesh.run(
         Message("user", [approval_request.to_function_approval_response(True)]),
@@ -733,6 +882,19 @@ async def test_mesh_executes_only_the_approved_specialist_operation():
         for content in message.contents
     )
     assert "specialist_mesh.pending_approval" not in session.state
+
+    follow_up = await mesh.run(
+        "¿Qué facturas tiene este cliente?",
+        session=session,
+    )
+
+    assert "inv_001" in follow_up.text
+    assert router.calls == 1
+    assert len(read_executor.calls) == 1
+    assert read_executor.calls[0].name == "billing___listInvoices"
+    assert read_executor.calls[0].parse_arguments() == {
+        "customer_id": "cust_acme"
+    }
     await mesh.close()
 
 

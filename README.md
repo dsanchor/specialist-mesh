@@ -485,6 +485,8 @@ Included UX:
 - deterministic fast paths for common Billing and IAM reads, bypassing a specialist model hop;
 - hidden per-conversation warmup of the mesh and its Billing, IAM, Ticketing, and Knowledge
   hosted-agent sessions, without a visible prompt or model call;
+- explicit active customer/invoice/user context for pronouns, short confirmations, and follow-up
+  reads, so stale entities cannot be recovered from an older specialist turn;
 - fresh specialist sessions per delegated turn, with bounded handoff context;
 - copy, stop, retry, and clear-local-history controls;
 - human Approve/Reject cards for Billing, IAM, and Ticketing writes;
@@ -505,6 +507,9 @@ four specialist containers to expose runtime session IDs, discards the hidden wa
 uses its `previous_response_id` only to restore server-side state on the first real request. The
 mesh reuses each specialist's physical hosted session ID but creates a fresh conversation session
 and handoff for every real turn, so warmup and prior tool history do not enter the model context.
+The mesh also keeps the active Billing/IAM business identifiers and any read-only clarification
+separately from model history. A `Sí` only resumes a recorded read clarification; it cannot confirm
+or invent a write operation.
 The in-memory warmup registry is bounded and deliberately requires the single-replica demo
 topology.
 
