@@ -161,9 +161,8 @@ class ToolboxExecutor:
             if isinstance(function_name, str)
             else ""
         )
-        if (
-            not isinstance(function_name, str)
-            or normalized_name not in self._allowed_tools
+        if not isinstance(function_name, str) or not any(
+            allowed_name in normalized_name for allowed_name in self._allowed_tools
         ):
             raise ValueError(f"Tool {function_name!r} is not allowed for this specialist.")
         arguments = function_call.parse_arguments() or {}

@@ -7,6 +7,7 @@ from agents.common import (
     HumanApprovalMiddleware,
     MutationPolicyMiddleware,
 )
+from agents.mesh import ToolboxExecutor
 from agents.warmup import WARMUP_REQUEST, WARMUP_RESPONSE, WarmupAwareAgent
 
 
@@ -128,5 +129,64 @@ async def test_human_approval_middleware_executes_after_approval():
     await HumanApprovalMiddleware(("cancelInvoice",)).process(context, call_next)
 
     assert called
+
+
+async def test_toolbox_executor_allows_approved_tool_name_fragment(monkeypatch):
+    calls = []
+    function_call = Content.from_function_call(
+        "call-id",
+        "github_issues___issue_write",
+        id="approval-id",
+        arguments={
+            "method": "create",
+            "owner": "dsanchor",
+            "repo": "specialist-mesh",
+            "title": "[SMOKE TEST] Approval regression",
+            "body": "HITL execution test",
+            "labels": ["identity"],
+        },
+    )
+
+    class FakeFunction:
+        name = "github_issues___issue_write"
+
+        async def invoke(self, *, arguments, tool_call_id):
+            calls.append((arguments, tool_call_id))
+            return {"number": 123}
+
+    class FakeToolbox:
+        def __init__(self, *args, **kwargs) -> None:
+            self.functions = [FakeFunction()]
+
+        async def connect(self):
+            return None
+
+        async def close(self):
+            return None
+
+    monkeypatch.setattr("agents.mesh.FoundryToolbox", FakeToolbox)
+    executor = ToolboxExecutor(
+        object(),
+        project_endpoint="https://example.test/api/projects/demo",
+        toolbox_name="ticket-toolbox",
+        allowed_tools=("create", "update", "write"),
+    )
+
+    result = await executor.execute(function_call)
+
+    assert result == {"number": 123}
+    assert calls == [
+        (
+            {
+                "method": "create",
+                "owner": "dsanchor",
+                "repo": "specialist-mesh",
+                "title": "[SMOKE TEST] Approval regression",
+                "body": "HITL execution test",
+                "labels": ["identity"],
+            },
+            "call-id",
+        )
+    ]
 
 
