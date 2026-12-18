@@ -52,6 +52,8 @@ Labels
 
 Rules
 - Do not invent issue numbers, URLs, labels, or results.
+- When `entities.issue_number` is present, treat it as the active issue for pronouns such as
+  "it", "that ticket", "ciérralo", or "añádele". Do not ask for the issue again.
 - For a complete mutating request, call the matching tool and let the host present the approval.
   Do not replace the platform approval request with a natural-language confirmation question.
 - Before a mutating operation, retain the platform approval when one is required.

@@ -81,6 +81,7 @@ MUTATION_PATTERN = re.compile(
     r"borrar|borra|cambiar|cambia|cancelar|cancela|cerrar|cierra|crear|crea|"
     r"desactivar|desactiva|deshabilitar|deshabilita|eliminar|elimina|"
     r"habilitar|habilita|modificar|modifica|pagar|paga|reembolsar|reembolsa|"
+    r"cierralo|ciérralo|cerrarlo|"
     r"resetear|restablecer|revocar|revoca|"
     r"apply|assign|cancel|change|close|create|delete|disable|enable|modify|"
     r"pay|refund|reset|revoke|update"
@@ -1554,6 +1555,14 @@ class SpecialistMeshAgent(BaseAgent):
             iam.pop("pending_read", None)
         cls._persist_domain_context(session, "iam_specialist", iam)
 
+        ticket = dict(
+            cls._participant_domain_context(session, "ticket_specialist")
+        )
+        issue_numbers = extract_entity_values(request_text, "issue_number")
+        if issue_numbers:
+            ticket["issue_number"] = issue_numbers[-1]
+        cls._persist_domain_context(session, "ticket_specialist", ticket)
+
     @classmethod
     def _remember_function_call(
         cls,
@@ -1635,6 +1644,18 @@ class SpecialistMeshAgent(BaseAgent):
                 result_user = payload.get("user_id")
                 if isinstance(result_user, str) and result_user:
                     context["user_id"] = result_user
+        elif participant == "ticket_specialist":
+            issue_number = arguments.get("issue_number")
+            if isinstance(issue_number, int):
+                issue_number = str(issue_number)
+            if isinstance(issue_number, str) and issue_number:
+                context["issue_number"] = issue_number
+            if isinstance(payload, Mapping):
+                result_issue = payload.get("issue_number", payload.get("number"))
+                if isinstance(result_issue, int):
+                    result_issue = str(result_issue)
+                if isinstance(result_issue, str) and result_issue:
+                    context["issue_number"] = result_issue
 
         normalized_tool = tool_name.rsplit("___", 1)[-1]
         if normalized_tool in BILLING_READ_TOOLS | IAM_READ_TOOLS:
@@ -1710,6 +1731,16 @@ class SpecialistMeshAgent(BaseAgent):
         elif response_text and "?" not in response_text:
             iam.pop("pending_read", None)
         cls._persist_domain_context(session, "iam_specialist", iam)
+
+        ticket = dict(
+            cls._participant_domain_context(session, "ticket_specialist")
+        )
+        response_issues = extract_entity_values(response_text, "issue_number")
+        if len(set(response_issues)) == 1:
+            ticket["issue_number"] = response_issues[-1]
+        elif len(set(response_issues)) > 1:
+            ticket["issue_number"] = ""
+        cls._persist_domain_context(session, "ticket_specialist", ticket)
 
     @classmethod
     def _pending_read_from_messages(
@@ -1787,6 +1818,13 @@ class SpecialistMeshAgent(BaseAgent):
             user_id = cls._context_string(context, "user_id")
             if user_id is not None:
                 envelope.entities = {**envelope.entities, "user_id": user_id}
+        elif participant == "ticket_specialist":
+            issue_number = cls._context_string(context, "issue_number")
+            if issue_number is not None:
+                envelope.entities = {
+                    **envelope.entities,
+                    "issue_number": issue_number,
+                }
 
     @staticmethod
     def _load_specialist_hosted_session(

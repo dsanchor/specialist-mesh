@@ -486,7 +486,8 @@ Included UX:
 - hidden per-conversation warmup of the mesh and its Billing, IAM, Ticketing, and Knowledge
   hosted-agent sessions, without a visible prompt or model call;
 - explicit active customer/invoice/user context for pronouns, short confirmations, and follow-up
-  reads, so stale entities cannot be recovered from an older specialist turn;
+  reads, plus active issue numbers for Ticketing follow-ups, so stale entities cannot be recovered
+  from an older specialist turn;
 - fresh specialist sessions per delegated turn, with bounded handoff context;
 - copy, stop, retry, and clear-local-history controls;
 - human Approve/Reject cards for Billing, IAM, and Ticketing writes;

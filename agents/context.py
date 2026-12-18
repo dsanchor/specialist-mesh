@@ -12,7 +12,9 @@ ENTITY_PATTERNS = {
     "invoice_id": re.compile(r"\binv_[A-Za-z0-9_-]+\b", re.IGNORECASE),
     "user_id": re.compile(r"\buser_[A-Za-z0-9_-]+\b", re.IGNORECASE),
     "payment_reference": re.compile(r"\bpay_[A-Za-z0-9_-]+\b", re.IGNORECASE),
-    "issue_number": re.compile(r"(?:^|\s)#(?P<number>\d+)\b"),
+    "issue_number": re.compile(
+        r"(?:^|\s)#(?P<number>\d+)\b|/issues/(?P<url_number>\d+)\b"
+    ),
 }
 DOMAIN_ENTITY_KEYS: dict[ParticipantName, set[str]] = {
     "orchestrator": set(),
@@ -178,14 +180,22 @@ def extract_entities(text: str) -> dict[str, str]:
     for name, pattern in ENTITY_PATTERNS.items():
         match = pattern.search(text)
         if match:
-            entities[name] = match.group("number") if name == "issue_number" else match.group(0)
+            entities[name] = (
+                match.group("number") or match.group("url_number")
+                if name == "issue_number"
+                else match.group(0)
+            )
     return entities
 
 
 def extract_entity_values(text: str, name: str) -> list[str]:
     pattern = ENTITY_PATTERNS[name]
     return [
-        match.group("number") if name == "issue_number" else match.group(0)
+        (
+            match.group("number") or match.group("url_number")
+            if name == "issue_number"
+            else match.group(0)
+        )
         for match in pattern.finditer(text)
     ]
 

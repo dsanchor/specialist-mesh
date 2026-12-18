@@ -448,6 +448,62 @@ async def test_mesh_never_interprets_unbound_affirmative_as_write():
     await mesh.close()
 
 
+async def test_mesh_reuses_active_issue_number_for_ticket_pronoun():
+    class TicketAgent(FakeAgent):
+        def run(self, messages=None, **kwargs):
+            self.messages.extend(messages or [])
+            self.run_kwargs.append(dict(kwargs))
+            response_text = (
+                "Issue creado: https://github.com/dsanchor/"
+                "specialist-mesh/issues/25"
+                if len(self.run_kwargs) == 1
+                else "ticket_specialist handled the request"
+            )
+            final = AgentResponse(
+                messages=[
+                    Message(
+                        "assistant",
+                        [response_text],
+                        author_name=self.name,
+                    )
+                ]
+            )
+
+            async def updates():
+                yield AgentResponseUpdate(
+                    role="assistant",
+                    contents=final.messages[0].contents,
+                    author_name=self.name,
+                )
+
+            return ResponseStream(updates(), finalizer=lambda _: final)
+
+    ticket = TicketAgent("ticket_specialist")
+    mesh = SpecialistMeshAgent(
+        router=FakeRouter(routing_decision(participant="ticket_specialist")),
+        policy=RoutingPolicy(allow_mutating_operations=True),
+        orchestrator=FakeAgent("orchestrator"),
+        specialists={
+            "billing_specialist": FakeAgent("billing_specialist"),
+            "iam_specialist": FakeAgent("iam_specialist"),
+            "ticket_specialist": ticket,
+            "knowledge_specialist": FakeAgent("knowledge_specialist"),
+        },
+    )
+    session = mesh.create_session()
+
+    await mesh.run(
+        "Crea un issue de prueba para nuevos usuarios.",
+        session=session,
+    )
+    await mesh.run("ciérralo", session=session)
+
+    handoff = ticket.messages[-1].text
+    assert '"user_request": "ciérralo"' in handoff
+    assert '"issue_number": "25"' in handoff
+    await mesh.close()
+
+
 async def test_mesh_warms_all_specialists_concurrently_and_reuses_runtime_session_only():
     started: set[str] = set()
     all_started = asyncio.Event()
