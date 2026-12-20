@@ -286,8 +286,13 @@ function App() {
                   (item) => item.id === assistantMessageId,
                 )
                 if (
-                  target?.approvalRequest &&
-                  target.approvalRequest.id !== approval.id
+                  target?.approvalRequest?.id === approval.id
+                ) {
+                  return current
+                }
+                if (
+                  target?.approvalRequest ||
+                  Boolean(target?.content.trim())
                 ) {
                   return {
                     ...current,

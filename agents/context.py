@@ -44,6 +44,7 @@ DOMAIN_KEYWORDS: dict[ParticipantName, tuple[str, ...]] = {
         "identity",
         "password",
         "role",
+        "rol",
         "permission",
         "usuario",
         "contraseña",
@@ -186,6 +187,26 @@ def extract_entities(text: str) -> dict[str, str]:
                 else match.group(0)
             )
     return entities
+
+
+def request_participant_hints(text: str) -> set[ParticipantName]:
+    lowered = text.casefold()
+    entities = extract_entities(text)
+    return {
+        participant
+        for participant, keywords in DOMAIN_KEYWORDS.items()
+        if participant != "orchestrator"
+        and (
+            any(
+                re.search(
+                    rf"(?<!\w){re.escape(keyword.casefold())}(?!\w)",
+                    lowered,
+                )
+                for keyword in keywords
+            )
+            or bool(DOMAIN_ENTITY_KEYS[participant].intersection(entities))
+        )
+    }
 
 
 def extract_entity_values(text: str, name: str) -> list[str]:

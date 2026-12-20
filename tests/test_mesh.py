@@ -21,8 +21,10 @@ from agents.decision import RoutingPolicy
 from agents.mesh import (
     FOUNDRY_HOSTED_SESSION_ID_STATE_KEY,
     HISTORY_STATE_KEY,
+    WORKFLOW_STATE_KEY,
     SpecialistMeshAgent,
     _create_foundry_specialist,
+    _split_compound_mutations,
 )
 from agents.models import RoutingDecision
 from agents.warmup import WARMUP_REQUEST, WARMUP_RESPONSE
@@ -1042,6 +1044,325 @@ async def test_mesh_executes_only_the_approved_specialist_operation():
         "customer_id": "cust_acme"
     }
     await mesh.close()
+
+
+async def test_mesh_sequences_iam_and_ticket_mutations_with_separate_approvals():
+    iam_call = Content.from_function_call(
+        "iam-provider-call",
+        "iam___assignRole",
+        id="iam-approval-id",
+        arguments={"user_id": "user_bwayne", "role": "support"},
+    )
+    iam_approval = Content.from_function_approval_request(
+        "iam-approval-id",
+        iam_call,
+    )
+    ticket_call = Content.from_function_call(
+        "ticket-provider-call",
+        "github_issues___issue_write",
+        id="ticket-approval-id",
+        arguments={
+            "method": "update",
+            "owner": "dsanchor",
+            "repo": "specialist-mesh",
+            "issue_number": 27,
+            "state": "closed",
+            "state_reason": "completed",
+        },
+    )
+    ticket_approval = Content.from_function_approval_request(
+        "ticket-approval-id",
+        ticket_call,
+    )
+
+    class ApprovalAgent(FakeAgent):
+        def __init__(self, name, request):
+            super().__init__(name)
+            self.request = request
+
+        def run(self, messages=None, **kwargs):
+            self.messages.extend(messages or [])
+            self.run_kwargs.append(dict(kwargs))
+            final = AgentResponse(
+                messages=[
+                    Message(
+                        "assistant",
+                        [self.request],
+                        author_name=self.name,
+                    )
+                ]
+            )
+
+            async def updates():
+                yield AgentResponseUpdate(
+                    role="assistant",
+                    contents=final.messages[0].contents,
+                    author_name=self.name,
+                )
+
+            return ResponseStream(updates(), finalizer=lambda _: final)
+
+    class CompoundRouter:
+        def __init__(self):
+            self.calls = 0
+            self.closed = False
+
+        async def decide(self, state):
+            self.calls += 1
+            text = state["latest_user_message"].casefold()
+            if "rol" in text or "support" in text:
+                return routing_decision(
+                    participant="iam_specialist",
+                    mutation=0.99,
+                )
+            if "ticket" in text or "issue" in text:
+                return routing_decision(
+                    participant="ticket_specialist",
+                    mutation=0.99,
+                )
+            raise AssertionError(f"Unexpected compound step: {text}")
+
+        async def close(self):
+            self.closed = True
+
+    class RecordingExecutor:
+        def __init__(self, result):
+            self.calls = []
+            self.result = result
+
+        async def execute(self, call):
+            self.calls.append(call)
+            return dict(self.result)
+
+    router = CompoundRouter()
+    iam = ApprovalAgent("iam_specialist", iam_approval)
+    ticket = ApprovalAgent("ticket_specialist", ticket_approval)
+    iam_executor = RecordingExecutor(
+        {
+            "user_id": "user_bwayne",
+            "roles": ["admin", "support"],
+        }
+    )
+    ticket_executor = RecordingExecutor(
+        {
+            "issue_number": 27,
+            "state": "closed",
+            "state_reason": "completed",
+        }
+    )
+    mesh = SpecialistMeshAgent(
+        router=router,
+        policy=RoutingPolicy(allow_mutating_operations=True),
+        orchestrator=FakeAgent("orchestrator"),
+        specialists={
+            "billing_specialist": FakeAgent("billing_specialist"),
+            "iam_specialist": iam,
+            "ticket_specialist": ticket,
+            "knowledge_specialist": FakeAgent("knowledge_specialist"),
+        },
+        approval_executors={
+            "iam_specialist": iam_executor,
+            "ticket_specialist": ticket_executor,
+        },
+    )
+    session = mesh.create_session()
+
+    async def run_streamed(message):
+        stream = mesh.run(message, stream=True, session=session)
+        updates = [update async for update in stream]
+        return updates, await stream.get_final_response()
+
+    _updates, pending_iam = await run_streamed(
+        "Asigna el rol support a user_bwayne y cierra el ticket #27."
+    )
+
+    assert pending_iam.user_input_requests == [iam_approval]
+    assert len(iam.messages) == 1
+    assert not ticket.messages
+    assert router.calls == 2
+    assert session.state[WORKFLOW_STATE_KEY]["index"] == 0
+
+    updates, pending_ticket = await run_streamed(
+        Message(
+            "user",
+            [iam_approval.to_function_approval_response(True)],
+        ),
+    )
+
+    assert pending_ticket.user_input_requests == [ticket_approval]
+    assert updates
+    assert iam_executor.calls == [iam_call]
+    assert not ticket_executor.calls
+    assert len(ticket.messages) == 1
+    assert session.state[WORKFLOW_STATE_KEY]["index"] == 1
+    assert "workflow step" in ticket.messages[0].text.casefold()
+
+    _updates, completed = await run_streamed(
+        Message(
+            "user",
+            [ticket_approval.to_function_approval_response(True)],
+        ),
+    )
+
+    assert completed.text
+    assert ticket_executor.calls == [ticket_call]
+    assert WORKFLOW_STATE_KEY not in session.state
+    assert router.calls == 2
+    approval_controls = [
+        message
+        for message in mesh._orchestrator.messages
+        if "Summarize only this approved tool result" in message.text
+    ]
+    assert len(approval_controls) == 2
+    await mesh.close()
+
+
+async def test_mesh_rejecting_first_compound_step_cancels_remaining_workflow():
+    iam_call = Content.from_function_call(
+        "iam-provider-call",
+        "iam___assignRole",
+        id="iam-reject-id",
+        arguments={"user_id": "user_bwayne", "role": "support"},
+    )
+    iam_approval = Content.from_function_approval_request(
+        "iam-reject-id",
+        iam_call,
+    )
+
+    class ApprovalAgent(FakeAgent):
+        def run(self, messages=None, **kwargs):
+            self.messages.extend(messages or [])
+            self.run_kwargs.append(dict(kwargs))
+            final = AgentResponse(
+                messages=[
+                    Message(
+                        "assistant",
+                        [iam_approval],
+                        author_name=self.name,
+                    )
+                ]
+            )
+
+            async def updates():
+                yield AgentResponseUpdate(
+                    role="assistant",
+                    contents=final.messages[0].contents,
+                    author_name=self.name,
+                )
+
+            return ResponseStream(updates(), finalizer=lambda _: final)
+
+    class CompoundRouter:
+        async def decide(self, state):
+            if "rol" in state["latest_user_message"].casefold():
+                return routing_decision(
+                    participant="iam_specialist",
+                    mutation=0.99,
+                )
+            return routing_decision(
+                participant="ticket_specialist",
+                mutation=0.99,
+            )
+
+        async def close(self):
+            return None
+
+    mesh = SpecialistMeshAgent(
+        router=CompoundRouter(),
+        policy=RoutingPolicy(allow_mutating_operations=True),
+        orchestrator=FakeAgent("orchestrator"),
+        specialists={
+            "billing_specialist": FakeAgent("billing_specialist"),
+            "iam_specialist": ApprovalAgent("iam_specialist"),
+            "ticket_specialist": FakeAgent("ticket_specialist"),
+            "knowledge_specialist": FakeAgent("knowledge_specialist"),
+        },
+        approval_executors={"iam_specialist": object()},
+    )
+    session = mesh.create_session()
+
+    await mesh.run(
+        "Asigna el rol support a user_bwayne y cierra el ticket #27.",
+        session=session,
+    )
+    rejected = await mesh.run(
+        Message(
+            "user",
+            [iam_approval.to_function_approval_response(False)],
+        ),
+        session=session,
+    )
+
+    assert "rechazada" in rejected.text
+    assert WORKFLOW_STATE_KEY not in session.state
+    assert "specialist_mesh.pending_approval" not in session.state
+    await mesh.close()
+
+
+async def test_mesh_does_not_execute_part_of_an_uncertain_compound_request():
+    class PartiallyResolvedRouter:
+        async def decide(self, state):
+            if "rol" in state["latest_user_message"].casefold():
+                return routing_decision(
+                    participant="iam_specialist",
+                    mutation=0.99,
+                )
+            return routing_decision(
+                participant="orchestrator",
+                mutation=0.99,
+            )
+
+        async def close(self):
+            return None
+
+    iam = FakeAgent("iam_specialist")
+    ticket = FakeAgent("ticket_specialist")
+    mesh = SpecialistMeshAgent(
+        router=PartiallyResolvedRouter(),
+        policy=RoutingPolicy(allow_mutating_operations=True),
+        orchestrator=FakeAgent("orchestrator"),
+        specialists={
+            "billing_specialist": FakeAgent("billing_specialist"),
+            "iam_specialist": iam,
+            "ticket_specialist": ticket,
+            "knowledge_specialist": FakeAgent("knowledge_specialist"),
+        },
+    )
+
+    response = await mesh.run(
+        "Asigna el rol support a user_bwayne y cierra el ticket #27."
+    )
+
+    assert response.text == "orchestrator handled the request"
+    assert not iam.messages
+    assert not ticket.messages
+    await mesh.close()
+
+
+def test_compound_split_ignores_conjunctions_inside_ticket_content():
+    assert _split_compound_mutations(
+        'Crea un issue con título "Roles y permisos" para FinOps.'
+    ) == []
+    assert _split_compound_mutations(
+        "Asigna el rol support a user_bwayne\nCierra el ticket #27."
+    ) == [
+        "Asigna el rol support a user_bwayne",
+        "Cierra el ticket #27.",
+    ]
+    assert _split_compound_mutations(
+        "Cancel the customer's invoice and close ticket #27."
+    ) == [
+        "Cancel the customer's invoice",
+        "close ticket #27.",
+    ]
+
+
+def test_request_participant_hints_match_complete_words():
+    from agents.context import request_participant_hints
+
+    assert "iam_specialist" not in request_participant_hints(
+        "Crea un panel de control para FinOps."
+    )
 
 
 async def test_mesh_persists_bounded_history_for_agent_managed_sessions():
