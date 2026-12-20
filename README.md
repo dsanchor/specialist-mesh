@@ -462,6 +462,18 @@ shows Approve/Reject controls. Approval executes only that recorded call through
 Toolbox, using the mesh Managed Identity, and then summarizes the tool result. Rejecting the request
 performs no operation.
 
+Compound mutating requests can also be routed as an ordered multi-specialist workflow. For example,
+the mesh can treat `Assign support to user_bwayne and close ticket #27` as an IAM step followed by
+a Ticketing step. The coordinator pre-routes every action before executing the first one. Each write
+still produces its own approval request, and the next specialist is invoked only after the previous
+approval has completed successfully. Rejecting a pending step cancels the remaining workflow. The
+chat UI keeps the completed-step summary separate from the next approval card.
+
+These workflows are sequential, not distributed transactions. If a later step is rejected or fails,
+previously completed operations remain in their external systems unless the request includes an
+explicit compensation step. For example, assigning and then revoking a temporary role should be
+phrased as two ordered actions and requires two approvals.
+
 Reads remain immediate. Sensitive arguments such as tokens and passwords are redacted before
 approval details are sent to the browser. Set `ALLOW_MUTATING_OPERATIONS=false` for a full
 fail-closed deployment: the mesh and function middleware then stop mutations before the approval
