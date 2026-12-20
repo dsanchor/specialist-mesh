@@ -27,6 +27,7 @@ _INTERNAL_BUCKET_KEYS = frozenset(
     {
         "invoice_customers",
         "pending_read",
+        "pending_clarification",
     }
 )
 _SENSITIVE_KEY_PATTERN = re.compile(
@@ -128,12 +129,22 @@ def append_recent_evidence(
 ) -> dict[str, Any]:
     existing = bucket.get("recent_evidence", [])
     entries = list(existing) if isinstance(existing, list) else []
-    entries.append(
-        {
-            **_sanitize_memory_value(dict(evidence)),
+    sanitized = _sanitize_memory_value(dict(evidence))
+    if (
+        entries
+        and {key: value for key, value in entries[-1].items() if key != "recorded_at"} == sanitized
+    ):
+        entries[-1] = {
+            **sanitized,
             "recorded_at": time.time(),
         }
-    )
+    else:
+        entries.append(
+            {
+                **sanitized,
+                "recorded_at": time.time(),
+            }
+        )
     bounded = entries[-MAX_RECENT_OPERATIONS:]
     return {
         **bucket,

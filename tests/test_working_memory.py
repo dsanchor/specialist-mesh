@@ -63,6 +63,10 @@ def test_working_memory_redacts_sensitive_arguments_and_internal_fields():
         {
             "iam": {
                 "user_id": "user_bwayne",
+                "pending_clarification": {
+                    "participant": "ticket_specialist",
+                    "missing_entity": "user_id",
+                },
                 "pending_read": {"tool": "iam___getUser"},
                 "recent_operations": [
                     {
@@ -84,6 +88,7 @@ def test_working_memory_redacts_sensitive_arguments_and_internal_fields():
     visible = working_memory_for(memory, "iam_specialist")["iam"]
 
     assert "pending_read" not in visible
+    assert "pending_clarification" not in visible
     assert visible["recent_operations"][0]["arguments"] == {
         "user_id": "user_bwayne",
         "old_password": "[redacted]",
@@ -111,3 +116,20 @@ def test_recent_operations_are_bounded():
         "tool_4",
         "tool_5",
     ]
+
+
+def test_duplicate_recent_evidence_does_not_replay_grow_memory():
+    from agents.working_memory import append_recent_evidence
+
+    bucket: dict[str, object] = {}
+    evidence = {
+        "source": "ticket_specialist",
+        "summary": "¿Qué identificador de usuario debe incluir el ticket?",
+        "status": "completed",
+    }
+    bucket = append_recent_evidence(bucket, evidence)
+    first_recorded_at = bucket["recent_evidence"][-1]["recorded_at"]
+    bucket = append_recent_evidence(bucket, evidence)
+
+    assert len(bucket["recent_evidence"]) == 1
+    assert bucket["recent_evidence"][-1]["recorded_at"] >= first_recorded_at

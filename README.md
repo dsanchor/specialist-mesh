@@ -522,6 +522,11 @@ identifier instead of guessing. For example, a Ticket request referring to "this
 `entities.user_id` from the IAM bucket and validated IAM operation evidence; a generic issue request
 does not receive a resolved user entity.
 
+When a specialist asks for one missing identifier before a write, the coordinator records the
+original request as a pending clarification. A subsequent answer such as `user_bwayne` resumes that
+same Ticket/IAM/Billing operation instead of being re-routed as a new independent read. The pending
+clarification is internal state and is never included in the working memory sent to a specialist.
+
 ## Public chat UI
 
 The React experience lives in [web/](web/) and follows the Airtable-inspired system in the

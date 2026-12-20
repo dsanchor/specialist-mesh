@@ -341,6 +341,101 @@ async def test_mesh_reuses_only_approved_read_clarification_for_affirmative_foll
     await mesh.close()
 
 
+async def test_ticket_identifier_clarification_resumes_original_mutation():
+    ticket_call = Content.from_function_call(
+        "ticket-provider-call",
+        "github_issues___issue_write",
+        id="ticket-clarification-approval",
+        arguments={
+            "method": "create",
+            "owner": "dsanchor",
+            "repo": "specialist-mesh",
+            "title": "Recuperar rol support para user_bwayne",
+            "body": "Informar a seguridad e identidad sobre user_bwayne.",
+            "labels": ["identity"],
+        },
+    )
+    ticket_approval = Content.from_function_approval_request(
+        "ticket-clarification-approval",
+        ticket_call,
+    )
+
+    class ClarifyingTicketAgent(FakeAgent):
+        def run(self, messages=None, **kwargs):
+            self.messages.extend(messages or [])
+            self.run_kwargs.append(dict(kwargs))
+            if len(self.run_kwargs) == 1:
+                final = AgentResponse(
+                    messages=[
+                        Message(
+                            "assistant",
+                            ["¿Qué identificador de usuario debe incluir el ticket?"],
+                            author_name=self.name,
+                        )
+                    ]
+                )
+            else:
+                final = AgentResponse(
+                    messages=[
+                        Message(
+                            "assistant",
+                            [ticket_approval],
+                            author_name=self.name,
+                        )
+                    ]
+                )
+
+            async def updates():
+                yield AgentResponseUpdate(
+                    role="assistant",
+                    contents=final.messages[0].contents,
+                    author_name=self.name,
+                )
+
+            return ResponseStream(updates(), finalizer=lambda _updates: final)
+
+    ticket = ClarifyingTicketAgent("ticket_specialist")
+    mesh = SpecialistMeshAgent(
+        router=FakeRouter(
+            routing_decision(
+                participant="ticket_specialist",
+                mutation=0.99,
+            )
+        ),
+        policy=RoutingPolicy(allow_mutating_operations=True),
+        orchestrator=FakeAgent("orchestrator"),
+        specialists={
+            "billing_specialist": FakeAgent("billing_specialist"),
+            "iam_specialist": FakeAgent("iam_specialist"),
+            "ticket_specialist": ticket,
+            "knowledge_specialist": FakeAgent("knowledge_specialist"),
+        },
+    )
+    session = mesh.create_session()
+
+    first = await mesh.run(
+        (
+            "Crea un ticket para recuperar el rol de support al usuario de manera "
+            "que el equipo de seguridad e identidad estén al corriente."
+        ),
+        session=session,
+    )
+    assert "identificador de usuario" in first.text
+
+    second = await mesh.run("user_bwayne", session=session)
+
+    assert second.user_input_requests == [ticket_approval]
+    assert len(ticket.messages) == 2
+    resumed_handoff = ticket.messages[-1].text
+    payload = json.loads(
+        resumed_handoff.split("<orchestrator_handoff>", 1)[1].split("</orchestrator_handoff>", 1)[0]
+    )
+    assert "recuperar el rol de support" in payload["user_request"]
+    assert payload["entities"].get("user_id") == "user_bwayne", json.dumps(payload, indent=2)
+    assert "Resolved identifier for the pending request: user_bwayne." in payload["user_request"]
+    await mesh.close()
+
+
 async def test_mesh_resolves_referential_customer_from_latest_invoice_history():
     class FakeReadExecutor:
         def __init__(self) -> None:
@@ -1369,7 +1464,7 @@ async def test_ticket_handoff_resolves_referenced_iam_user_without_leaking_it_to
     await mesh.run("Muestra el perfil de user_bwayne.", session=session)
 
     await mesh.run(
-        "Crea un ticket para la asignación del rol support a este usuario.",
+        "Crea un ticket para la asignación del rol support al usuario.",
         session=session,
     )
 

@@ -133,7 +133,7 @@ ALL_CLIENTS_FOLLOWUPS = frozenset(
     }
 )
 TICKET_IAM_REFERENCE_PATTERN = re.compile(
-    r"\b(?:este|ese|dicho|el)\s+usuario\b|"
+    r"\b(?:(?:a|de|del|para|sobre)\s+el|al|este|ese|dicho|el)\s+usuario\b|"
     r"\b(?:this|that|the)\s+user\b|"
     r"\b(?:sus|estos|esos)\s+(?:roles?|permisos?)\b|"
     r"\btheir\s+(?:roles?|permissions?)\b",
@@ -169,6 +169,28 @@ TICKET_REFERENCE_PATTERN = re.compile(
     r"\b(?:this|that|the)\s+(?:ticket|issue)\b",
     re.IGNORECASE,
 )
+IDENTIFIER_CLARIFICATION_PATTERNS: dict[str, re.Pattern[str]] = {
+    "user_id": re.compile(
+        r"\b(?:identificador|id|identifier)\b.{0,40}\b(?:usuario|user)\b|"
+        r"\b(?:usuario|user)\b.{0,40}\b(?:identificador|id|identifier)\b",
+        re.IGNORECASE,
+    ),
+    "customer_id": re.compile(
+        r"\b(?:identificador|id|identifier)\b.{0,40}\b(?:cliente|customer)\b|"
+        r"\b(?:cliente|customer)\b.{0,40}\b(?:identificador|id|identifier)\b",
+        re.IGNORECASE,
+    ),
+    "invoice_id": re.compile(
+        r"\b(?:identificador|id|identifier)\b.{0,40}\b(?:factura|invoice)\b|"
+        r"\b(?:factura|invoice)\b.{0,40}\b(?:identificador|id|identifier)\b",
+        re.IGNORECASE,
+    ),
+    "issue_number": re.compile(
+        r"\b(?:n[uú]mero|number)\b.{0,40}\b(?:issue|ticket)\b|"
+        r"\b(?:issue|ticket)\b.{0,40}\b(?:n[uú]mero|number)\b",
+        re.IGNORECASE,
+    ),
+}
 
 
 def _looks_mutating(text: str) -> bool:
@@ -1150,6 +1172,10 @@ class SpecialistMeshAgent(BaseAgent):
             session,
             latest_user_message(conversation_messages).text,
         )
+        resumed_clarification = self._resume_pending_clarification(
+            session,
+            conversation_messages,
+        )
         workflow = self._load_workflow(session)
         workflow_decisions: list[RoutingDecision] | None = None
         if workflow is None:
@@ -1181,7 +1207,25 @@ class SpecialistMeshAgent(BaseAgent):
                     None,
                 )
 
-        if workflow is not None:
+        if resumed_clarification is not None:
+            participant, request_text = resumed_clarification
+            decision = self._policy.apply(
+                RoutingDecision(
+                    requested_participant=participant,
+                    participant=participant,
+                    confidence=1.0,
+                    top_probability=1.0,
+                    margin=1.0,
+                    probabilities={participant: 1.0},
+                    needs_clarification=0.0,
+                    changes_external_state=1.0,
+                )
+            )
+            routing_messages = self._replace_latest_request(
+                conversation_messages,
+                request_text,
+            )
+        elif workflow is not None:
             step = self._workflow_step(workflow)
             request_text = step["request"]
             decision = RoutingDecision.model_validate(step["decision"])
@@ -1851,6 +1895,103 @@ class SpecialistMeshAgent(BaseAgent):
         )
 
     @classmethod
+    def _remember_pending_clarification(
+        cls,
+        session: AgentSession | None,
+        participant: ParticipantName,
+        request_text: str,
+        response_text: str,
+    ) -> None:
+        if session is None or participant == "orchestrator":
+            return
+        if not _looks_mutating(request_text):
+            return
+        missing = [
+            name
+            for name, pattern in IDENTIFIER_CLARIFICATION_PATTERNS.items()
+            if pattern.search(response_text)
+        ]
+        global_context = dict(cls._participant_domain_context(session, "orchestrator"))
+        if len(missing) != 1:
+            global_context.pop("pending_clarification", None)
+        else:
+            global_context["pending_clarification"] = {
+                "participant": participant,
+                "request": request_text,
+                "missing_entity": missing[0],
+                "recorded_at": time.time(),
+            }
+        cls._persist_domain_context(
+            session,
+            "orchestrator",
+            global_context,
+        )
+
+    @classmethod
+    def _resume_pending_clarification(
+        cls,
+        session: AgentSession | None,
+        conversation_messages: list[Message],
+    ) -> tuple[ParticipantName, str] | None:
+        if session is None:
+            return None
+        global_context = cls._participant_domain_context(
+            session,
+            "orchestrator",
+        )
+        pending = global_context.get("pending_clarification")
+        if not isinstance(pending, dict):
+            return None
+        participant = pending.get("participant")
+        original_request = pending.get("request")
+        missing = pending.get("missing_entity")
+        if (
+            participant
+            not in {
+                "billing_specialist",
+                "iam_specialist",
+                "ticket_specialist",
+                "knowledge_specialist",
+            }
+            or not isinstance(original_request, str)
+            or not isinstance(missing, str)
+        ):
+            cls._clear_pending_clarification(session)
+            return None
+        latest = latest_user_message(conversation_messages).text.strip()
+        values = list(dict.fromkeys(extract_entity_values(latest, missing)))
+        if missing == "issue_number" and not values:
+            match = re.fullmatch(r"#?(\d+)", latest)
+            values = [match.group(1)] if match else []
+        if len(values) != 1:
+            cls._clear_pending_clarification(session)
+            return None
+        cls._clear_pending_clarification(session)
+        resolved_reference = f"#{values[0]}" if missing == "issue_number" else values[0]
+        return (
+            participant,
+            (
+                f"{original_request}\n"
+                f"Resolved identifier for the pending request: {resolved_reference}."
+            ),
+        )
+
+    @classmethod
+    def _clear_pending_clarification(
+        cls,
+        session: AgentSession | None,
+    ) -> None:
+        if session is None:
+            return
+        global_context = dict(cls._participant_domain_context(session, "orchestrator"))
+        if global_context.pop("pending_clarification", None) is not None:
+            cls._persist_domain_context(
+                session,
+                "orchestrator",
+                global_context,
+            )
+
+    @classmethod
     def _remember_hosted_failure(
         cls,
         session: AgentSession | None,
@@ -1979,6 +2120,7 @@ class SpecialistMeshAgent(BaseAgent):
             conversation_messages[:assistant_index],
             [conversation_messages[assistant_index]],
             participant=participant,
+            record_evidence=False,
         )
 
     @classmethod
@@ -2176,6 +2318,7 @@ class SpecialistMeshAgent(BaseAgent):
         response_messages: list[Message],
         *,
         participant: ParticipantName | None = None,
+        record_evidence: bool = True,
     ) -> None:
         if session is None:
             return
@@ -2190,12 +2333,20 @@ class SpecialistMeshAgent(BaseAgent):
             message.text for message in response_messages if message.text.strip()
         )
         cls._remember_user_context(session, request_text)
-        cls._remember_response_evidence(
-            session,
-            response_messages,
-            response_text,
-            participant=participant,
-        )
+        if record_evidence:
+            cls._remember_response_evidence(
+                session,
+                response_messages,
+                response_text,
+                participant=participant,
+            )
+        if participant is not None:
+            cls._remember_pending_clarification(
+                session,
+                participant,
+                request_text,
+                response_text,
+            )
 
         if participant == "billing_specialist":
             billing = dict(cls._participant_domain_context(session, "billing_specialist"))
