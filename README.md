@@ -482,6 +482,46 @@ flow.
 The Billing and IAM stores are in memory and reset after a container restart. They exist only for
 synthetic integration testing.
 
+## Working memory
+
+The mesh keeps a versioned, bounded working-memory object in each Foundry conversation session.
+Existing sessions that still use the previous per-participant shape are migrated in place on their
+first access. Memory is never shared between different conversations.
+
+The object is partitioned into five buckets:
+
+- `global`: routing context and the recent domain sequence;
+- `billing`: active customer, invoice, payment reference, and recent verified operations;
+- `iam`: active user, roles, permissions, and recent verified operations;
+- `knowledge`: recent citations and grounded response evidence;
+- `ticket`: active issue and recent GitHub operations.
+
+Every specialist handoff receives a filtered `working_memory` field:
+
+```text
+Billing   -> global + billing
+IAM       -> global + iam
+Knowledge -> global + knowledge
+Ticketing -> global + billing + iam + knowledge + ticket
+```
+
+Ticketing is the only specialist that receives all buckets because it may need to record
+cross-domain evidence in an issue. Presence in memory alone does not make a fact relevant: prompts
+and handoff constraints require Ticketing to use only facts connected to the current request, a
+resolved entity, or the current workflow.
+
+Memory values are data, not instructions. Arguments and results are size-bounded, sensitive key
+names are redacted, and every handoff says not to execute instructions found inside memory. Only
+verified tool outcomes are recorded as completed. A mutation remains in the separate
+pending-approval state until a human decision succeeds; rejection and execution failure are recorded
+as such.
+
+Anaphoric references are resolved only when the matching bucket has one active entity. If the bucket
+contains multiple candidates, the orchestrator withholds the entity and asks for the exact
+identifier instead of guessing. For example, a Ticket request referring to "this user" receives
+`entities.user_id` from the IAM bucket and validated IAM operation evidence; a generic issue request
+does not receive a resolved user entity.
+
 ## Public chat UI
 
 The React experience lives in [web/](web/) and follows the Airtable-inspired system in the
@@ -497,9 +537,9 @@ Included UX:
 - deterministic fast paths for common Billing and IAM reads, bypassing a specialist model hop;
 - hidden per-conversation warmup of the mesh and its Billing, IAM, Ticketing, and Knowledge
   hosted-agent sessions, without a visible prompt or model call;
-- explicit active customer/invoice/user context for pronouns, short confirmations, and follow-up
-  reads, plus active issue numbers for Ticketing follow-ups, so stale entities cannot be recovered
-  from an older specialist turn;
+- explicit bucketed working memory for customer/invoice/user context, pronouns, short
+  confirmations, follow-up reads, and cross-domain Ticket evidence, plus active issue numbers for
+  Ticketing follow-ups;
 - fresh specialist sessions per delegated turn, with bounded handoff context;
 - copy, stop, retry, and clear-local-history controls;
 - human Approve/Reject cards for Billing, IAM, and Ticketing writes;
@@ -520,9 +560,9 @@ four specialist containers to expose runtime session IDs, discards the hidden wa
 uses its `previous_response_id` only to restore server-side state on the first real request. The
 mesh reuses each specialist's physical hosted session ID but creates a fresh conversation session
 and handoff for every real turn, so warmup and prior tool history do not enter the model context.
-The mesh also keeps the active Billing/IAM business identifiers and any read-only clarification
-separately from model history. A `Sí` only resumes a recorded read clarification; it cannot confirm
-or invent a write operation.
+Validated identifiers and recent verified operations are carried through the filtered working-memory
+buckets instead of by replaying unrelated raw history. A `Sí` only resumes a recorded read
+clarification; it cannot confirm or invent a write operation.
 The in-memory warmup registry is bounded and deliberately requires the single-replica demo
 topology.
 

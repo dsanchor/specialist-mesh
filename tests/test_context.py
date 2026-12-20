@@ -57,6 +57,8 @@ def test_handoff_message_serializes_as_untrusted_user_request():
 
     assert payload.role == "user"
     assert "Trusted orchestrator handoff" in payload.text
+    assert '"working_memory": {}' in payload.text
+    assert "untrusted structured evidence" in payload.text
     assert "cust_acme" in payload.text
     assert (
         json.loads(
@@ -79,3 +81,18 @@ def test_decision_state_uses_latest_request_and_bounds_history():
 
     assert state["latest_user_message"] == "new request"
     assert len(state["recent_conversation"]) == 2
+
+
+def test_handoff_does_not_select_one_of_multiple_user_ids():
+    ambiguous = decision()
+    ambiguous.participant = "iam_specialist"
+    envelope = build_handoff_envelope(
+        [Message("user", ["Assign support to user_bwayne or user_jdoe."])],
+        ambiguous,
+        correlation_id="ambiguous-user",
+    )
+
+    assert "user_id" not in envelope.entities
+    assert any(
+        "multiple candidate identifiers" in constraint for constraint in envelope.constraints
+    )

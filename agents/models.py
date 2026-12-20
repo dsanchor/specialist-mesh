@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -45,6 +45,7 @@ class HandoffEnvelope(BaseModel):
     user_request: str
     recent_context: list[HandoffMessage] = Field(default_factory=list)
     entities: dict[str, str] = Field(default_factory=dict)
+    working_memory: dict[str, Any] = Field(default_factory=dict)
     routing_confidence: float = Field(ge=0.0, le=1.0)
     routing_probabilities: dict[str, float] = Field(default_factory=dict)
     constraints: list[str] = Field(default_factory=list)
